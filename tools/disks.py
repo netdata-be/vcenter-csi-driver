@@ -139,7 +139,12 @@ def create_disk( service_instance, content, vmware_folder, storage, datastore, n
 
 def formatDisk(disk ):
     eprint("formatting disk")
-    r = applyChanges('mkfs.ext4 /dev/' + disk)
+    fs_type=os.getenv("FS_TYPE", "ext4")
+    match fs_type:
+        case 'ext4':
+            r = applyChanges('mkfs.ext4 /dev/' + disk)
+        case 'xfs':
+            r = applyChanges('mkfs.xfs /dev/' + disk)
     if r.returncode != 0:
         raise Exception("Failed to format disk :" + r.stderr.decode() )
     eprint(disk)

@@ -176,13 +176,17 @@ def add_fcd_to_vm(vm, vdisk, datastore):
     """
     unit_number = 0
     found = None
-    eprint("scanning devices on the given vm")
+    eprint("Fetching devices attached to : " + vm.name )
     for dev in vm.config.hardware.device:
         if hasattr(dev.backing, 'fileName'):
-            eprint(dev.backing.fileName)
+            eprint("Device unitNumber: " + str(dev.unitNumber) + " with backing fileName: " + str(dev.backing.fileName) )
+
             if ( dev.backing.fileName == vdisk.config.backing.filePath ):
                 found = dev
-            unit_number = int(dev.unitNumber) + 1
+                unit_number = int(dev.unitNumber)
+            else:
+                unit_number = int(dev.unitNumber) + 1
+
             # unit_number 7 reserved for scsi controller
             if unit_number == 7:
                 unit_number += 1
@@ -193,7 +197,7 @@ def add_fcd_to_vm(vm, vdisk, datastore):
 
     if found != None :
         eprint("Looks like it was already mounted...")
-        eprint( unit_number )
+        eprint( "Number of this unit_number" + str(unit_number) )
         eprint( dev) 
     else:
         eprint("Found empty sd slot "+ str(unit_number) )

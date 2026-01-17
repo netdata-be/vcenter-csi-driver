@@ -39,7 +39,7 @@ def applyChanges( changes ):
 class DiskManager():
 
     def __init__(self):
-        eprint("connect to vhost")
+        eprint("connecting to: " + os.getenv('VMWARE_HOST'))
         self.service_instance = SmartConnect( host=os.getenv('VMWARE_HOST'),
             user=os.getenv('VMWARE_USERNAME'),
             pwd=os.getenv('VMWARE_PASSWORD'),
@@ -68,7 +68,7 @@ class DiskManager():
         eprint("Create Disk")
         eprint(self.hostname)
         disk = create_disk( self.service_instance, self.content, os.getenv('VMWARE_FOLDER', 'fcd/'), self.content.vStorageObjectManager, self.datastore, name, size ) 
-        eprint("Finding my vm" + self.hostname)
+        eprint("Finding [ " + self.hostname + " ] in vCenter to prepare disk")
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         prepare_disk( vm, self.datastore, disk )
 

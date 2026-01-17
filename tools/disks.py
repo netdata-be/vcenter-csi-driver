@@ -88,21 +88,24 @@ def get_obj(content, vim_type, name, folder=None, recurse=True):
     return obj
 
 def find_disk( content, storage, datastore, name, raw = False):
-
+    eprint("find_disk: " + name )
     for i in storage.ListVStorageObject(datastore=datastore) :
         try:
-            if ( storage.RetrieveVStorageObject(datastore=datastore,id=i).config.name == name ):
+            vStorageObject = storage.RetrieveVStorageObject(datastore=datastore,id=i)
+            if ( vStorageObject.config.name == name ):
+                eprint("Found disk with name : '" + vStorageObject.config.name + "' at path: '" + vStorageObject.config.backing.filePath + "'")
                 if raw : 
                     return i
                 else:
-                    return storage.RetrieveVStorageObject(datastore=datastore,id=i)
+                    return vStorageObject
         except:
             continue
+    eprint("Can't find disk " + name )
     return None
 def prepare_disk(vm, datastore, disk):
     eprint("Preparing disk!")
-    r = add_fcd_to_vm( vm, disk, datastore )
-    formatDisk( getDeviceName(r) )
+    diskUnit = add_fcd_to_vm( vm, disk, datastore )
+    formatDisk( getDeviceName(diskUnit) )
     remove_fcd_from_vm(vm, disk, datastore)
 
 def remove_disk( content,storage,datastore, name):
@@ -135,15 +138,9 @@ def create_disk( service_instance, content, vmware_folder, storage, datastore, n
     spec.backingSpec.provisioningType = os.getenv("PROVISIONING_TYPE", "eagerZeroedThick")
     #spec.backingSpec = vim.vslm.CreateSpec.DiskFileBackingSpec()
     spec.backingSpec.datastore = datastore
-    #spec.backingSpec.path = ( '[%s]' % datastore.name ) + vmware_folder + '/' + name + '.vmdk'
-    #spec.backingSpec.path = vmware_folder + '/' + name + '.vmdk'
-    #spec.backingSpec.path = 'fcd/' + name + '.vmdk'
-    #spec.backingSpec.path = vmware_folder + '/'
-    #spec.backingSpec.path = ( '[%s]' % datastore.name ) + ' ' + vmware_folder + '/'
-
-    # @todo use friendlier names...
-    spec.backingSpec.path = '' + vmware_folder + '/'
-
+    
+    eprint("Disk specification:")
+    eprint(spec)
     storage = content.vStorageObjectManager
     task = storage.CreateDisk_Task(spec)
 
@@ -168,7 +165,10 @@ def formatDisk(disk ):
     eprint(disk)
 
 def getDeviceName( diskUnit ):
-    return 'sd' + chr( 97 + diskUnit )
+    deviceName = 'sd' + chr( 97 + diskUnit )
+    eprint("getDeviceName for unit number: " + str(diskUnit) + " is " + deviceName )
+
+    return deviceName
 
 def add_fcd_to_vm(vm, vdisk, datastore):
     """

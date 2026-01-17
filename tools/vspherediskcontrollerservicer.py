@@ -47,13 +47,20 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         logger.info("controller.create_volume name=%s capacity_bytes=%s", request.name, request.capacity_range.limit_bytes)
         logger.debug("controller.create_volume.request %s", request)
         size=request.capacity_range.limit_bytes
+
+        fs_type = None
+        for capability in request.volume_capabilities:
+            if capability.WhichOneof("access_type") == "mount" and capability.mount.fs_type:
+                fs_type = capability.mount.fs_type
+                break
+        logger.info("controller.create_volume fs_type=%s", fs_type)
         # Return a stable ID so callers can reference the volume later
         x = csi_pb2.Volume(capacity_bytes=size, volume_id=request.name)
         r = csi_pb2.CreateVolumeResponse(volume=x)
         
         obj = tools.diskmanager.DiskManager()
         
-        obj.createDisk( 'NomadStore/', request.name, size )
+        obj.createDisk( 'NomadStore/', request.name, size, fs_type=fs_type )
         
         return r
     def DeleteVolume(self, request, context):

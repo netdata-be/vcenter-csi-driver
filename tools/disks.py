@@ -19,18 +19,28 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def has_filesystem(dev: str) -> bool:
-    # blkid returns 0 and prints info if it detects a FS signature;
-    # returns non-zero if no signature found.
+def _normalize_device_path(dev):
+    return dev if dev.startswith("/dev/") else f"/dev/{dev}"
+
+
+def _resolve_fs_type(fs_type):
+    resolved = (fs_type or os.getenv("FS_TYPE") or "ext4").lower()
+    if resolved not in ("ext4", "xfs"):
+        raise ValueError(f"Unsupported filesystem type '{resolved}'. Only ext4 and xfs are supported.")
+    return resolved
+
+
+def get_filesystem_type(dev: str):
     r = subprocess.run(["blkid", "-p", "-o", "export", dev], check=False, text=True, capture_output=True)
     if r.returncode == 0 and r.stdout.strip():
-        # If blkid detects anything, it will typically include TYPE=...
         for line in r.stdout.splitlines():
             if line.startswith("TYPE="):
-                return True
-        # Sometimes signatures may be detected without TYPE; be conservative:
-        return True
-    return False
+                return line.split("=", 1)[1]
+    return None
+
+
+def has_filesystem(dev: str) -> bool:
+    return get_filesystem_type(dev) is not None
 
 def applyChanges( changes ):
     logger.info("command.start cmd=%s", changes)
@@ -101,12 +111,12 @@ def find_disk( content, storage, datastore, name, raw = False):
             continue
     logger.info("disk.find not_found name=%s datastore=%s", name, ds_name)
     return None
-def prepare_disk(vm, datastore, disk):
+def prepare_disk(vm, datastore, disk, fs_type=None):
     disk_name = getattr(getattr(disk, "config", None), "name", "<unknown>")
     ds_name = getattr(datastore, 'name', datastore)
     logger.info("disk.prepare start name=%s vm=%s datastore=%s", disk_name, vm.name, ds_name)
     diskUnit = add_fcd_to_vm( vm, disk, datastore )
-    formatDisk( getDeviceName(diskUnit) )
+    formatDisk( getDeviceName(diskUnit), fs_type )
     remove_fcd_from_vm(vm, disk, datastore)
 
 def remove_disk( content,storage,datastore, name):
@@ -153,21 +163,22 @@ def create_disk( service_instance, content, vmware_folder, storage, datastore, n
 
     return find_disk(content,storage,datastore,name)
 
-def formatDisk(disk ):
-    if has_filesystem('/dev/' + disk):
-        logger.info("disk.format skip device=/dev/%s reason=has_filesystem", disk)
+def formatDisk(disk, fs_type=None):
+    device_path = _normalize_device_path(disk)
+    resolved_fs = _resolve_fs_type(fs_type)
+    if has_filesystem(device_path):
+        logger.info("disk.format skip device=%s reason=has_filesystem", device_path)
         return
     
-    logger.info("disk.format start device=/dev/%s fs=%s", disk, os.getenv("FS_TYPE", "ext4"))
-    fs_type=os.getenv("FS_TYPE", "ext4")
-    match fs_type:
+    logger.info("disk.format start device=%s fs=%s", device_path, resolved_fs)
+    match resolved_fs:
         case 'ext4':
-            r = applyChanges('mkfs.ext4 /dev/' + disk)
+            r = applyChanges('mkfs.ext4 ' + device_path)
         case 'xfs':
-            r = applyChanges('mkfs.xfs /dev/' + disk)
+            r = applyChanges('mkfs.xfs ' + device_path)
     if r.returncode != 0:
         raise Exception("Failed to format disk :" + r.stderr.decode() )
-    logger.info("disk.format complete device=/dev/%s", disk)
+    logger.info("disk.format complete device=%s", device_path)
 
 def getDeviceName( diskUnit ):
     deviceName = 'sd' + chr( 97 + diskUnit )
@@ -261,12 +272,31 @@ def umount_fcd( disk ):
     logger.info("vm.disk.umount device=%s", disk)
     applyChanges("umount " + disk +' || true ')
 
-def mount_fcd( disk, target ):
-    logger.info("vm.disk.mount device=%s target=%s", disk, target)
-    os.mkdir( target )
+def mount_fcd( disk, target, fs_type=None, mount_flags=None ):
+    logger.info("vm.disk.mount device=%s target=%s fs=%s mount_flags=%s", disk, target, fs_type, mount_flags)
+    device_path = _normalize_device_path(disk)
+    os.makedirs( target, exist_ok=True )
 
-    result = applyChanges("mount " + disk + " " + target)
+    existing_fs = get_filesystem_type(device_path)
+    if existing_fs:
+        if fs_type:
+            requested_fs = _resolve_fs_type(fs_type)
+            if requested_fs != existing_fs:
+                raise ValueError(f"Requested fs_type '{requested_fs}' does not match existing filesystem '{existing_fs}' on {device_path}")
+            resolved_fs = requested_fs
+        else:
+            resolved_fs = _resolve_fs_type(existing_fs)
+    else:
+        resolved_fs = _resolve_fs_type(fs_type)
+        formatDisk(device_path, resolved_fs)
 
+    mount_cmd = ["mount"]
+    if mount_flags:
+        mount_cmd.extend(["-o", ",".join(mount_flags)])
+
+    mount_cmd.extend(["-t", resolved_fs, device_path, target])
+
+    result = applyChanges(" ".join(mount_cmd))
 
     if result.returncode != 0:
          raise Exception( result.stderr.decode() );

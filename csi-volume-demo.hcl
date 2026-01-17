@@ -12,6 +12,11 @@ capability {
      attachment_mode = "file-system"
 }
 
+mount_options {
+  fs_type     = "xfs"
+  mount_flags = ["noatime"]
+}
+
 plugin_id = "vcenter-csi"
 capacity_max = "5G"
 

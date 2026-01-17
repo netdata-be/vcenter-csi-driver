@@ -61,12 +61,12 @@ class DiskManager():
         get_obj( self.content, [vim.VirtualMachine], self.hostname)
 
 
-    def createDisk(self, folder, name, size ):
-        logger.info("diskmanager.create start host=%s volume=%s size_bytes=%s folder=%s", self.hostname, name, size, folder)
+    def createDisk(self, folder, name, size, fs_type=None ):
+        logger.info("diskmanager.create start host=%s volume=%s size_bytes=%s folder=%s fs=%s", self.hostname, name, size, folder, fs_type)
         disk = create_disk( self.service_instance, self.content, os.getenv('VMWARE_FOLDER', 'fcd/'), self.content.vStorageObjectManager, self.datastore, name, size ) 
         logger.info("diskmanager.create prepare vm=%s volume=%s", self.hostname, name)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
-        prepare_disk( vm, self.datastore, disk )
+        prepare_disk( vm, self.datastore, disk, fs_type )
 
     def removeDisk(self, folder, name):
         logger.info("diskmanager.remove start host=%s volume=%s folder=%s", self.hostname, name, folder)
@@ -75,14 +75,14 @@ class DiskManager():
         remove_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
         logger.info("diskmanager.remove complete host=%s volume=%s", self.hostname, name)
 
-    def mountDisk(self, name, target):
-        logger.info("diskmanager.mount start host=%s volume=%s target=%s", self.hostname, name, target)
+    def mountDisk(self, name, target, fs_type=None, mount_flags=None):
+        logger.info("diskmanager.mount start host=%s volume=%s target=%s fs=%s mount_flags=%s", self.hostname, name, target, fs_type, mount_flags)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         disk = find_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
         if disk is None:
-            raise ValueError(f"Volume '{name}' not found on datastore '{self.datastore.name}'")
+            raise FileNotFoundError(f"Volume '{name}' not found on datastore '{self.datastore.name}'")
         unit_number = add_fcd_to_vm( vm, disk, self.datastore )
-        mount_fcd( '/dev/'+ getDeviceName(unit_number), target )
+        mount_fcd( '/dev/'+ getDeviceName(unit_number), target, fs_type=fs_type, mount_flags=mount_flags )
         logger.info("diskmanager.mount complete host=%s volume=%s target=%s device=/dev/%s", self.hostname, name, target, getDeviceName(unit_number))
 
     def umountDisk(self, name, target):

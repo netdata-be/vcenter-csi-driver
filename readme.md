@@ -118,6 +118,17 @@ Note that any volume you add must end with the index number. eg, the volume volu
 
 You should see the volume appear in vcenter when this is completed
 
+### Filesystem and mount options
+
+Provide `mount_options` in your CSI volume definition to control formatting and mount behavior. The plugin supports `fs_type` of `ext4` or `xfs` and passes `mount_flags` directly to the mount command. Example:
+
+```
+mount_options {
+  fs_type     = "xfs"
+  mount_flags = ["noatime"]
+}
+```
+
 ## Use your storage
 
 1. Setup your variables in csi-nomad-demo.hcl
@@ -187,13 +198,13 @@ When Nomad receives a volume creation command, CSI invokes the plugin. The plugi
 3. Find if a file with the same name already exists, if it does, abort and use it
 4. Creates a new volume ( vmdk ) in vcenter
 5. The volume is then attached to the vm running the plugin ( it appears as /dev/sdX )
-6. The volume is formatted ( ie mkfs.ext4 /dev/sdX )
+6. The volume is formatted according to the requested filesystem type (default ext4; xfs supported)
 7. The volume is detached from the vm and is now waiting and ready.
 8. Plugin goes back to sleep
 
 All of this happens transparently when you run 'nomad volume create foo.hcl'. 
 
-There is no control over which filesystem is used for formatting, it's always ext4. At this point the volume is now mounted and ready to go. As a side effect of this process you'll notice every volume the plugin creates has a 'lost+found' folder as it is an ext4 file system.
+Filesystem choice now follows the CSI `mount_options.fs_type` provided by the caller (ext4 or xfs). If no value is provided, the plugin falls back to `FS_TYPE` or defaults to ext4. Mount flags from `mount_options.mount_flags` are passed directly to the mount command.
 
 ## Publishing a volume
 
@@ -206,7 +217,7 @@ Now that you have a volume that is ready to go, Nomad has to use it. When nomad 
 6. The volume is mounted to the location CSI provides ( usually a VERY long file system path ) 
 7. Plugin goes back to sleep
 
-At this point the volume is now mounted and ready to go. As a side effect of this process you'll notice every volume the plugin creates has a 'lost+found' folder as it is an ext4 file system.
+At this point the volume is now mounted and ready to go. When formatted as ext4 you'll see a `lost+found` folder; xfs volumes will not contain it.
 
 Once attached the plugin has nothing more to do, vcenter will have added the volume to the nomad client's iSCSI and so everything else is high performance access to the iSCSI.
 
@@ -290,6 +301,3 @@ This plugin has been tested with Nomad 1.4.3 and vcenter v.7. Testing is still o
 * Volume creation filenames is garbage ( fcd/hash.vmdk )
 * Add notes to readme about adding an existing volume
 * Add full disk encryption
-
-
-

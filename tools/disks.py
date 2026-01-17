@@ -18,6 +18,20 @@ pp = pprint.PrettyPrinter(stream=sys.stderr)
 def eprint(*args, **kwargs):
     pp.pprint(*args, **kwargs)
 
+
+def has_filesystem(dev: str) -> bool:
+    # blkid returns 0 and prints info if it detects a FS signature;
+    # returns non-zero if no signature found.
+    r = subprocess.run(["blkid", "-p", "-o", "export", dev], check=False, text=True, capture_output=True)
+    if r.returncode == 0 and r.stdout.strip():
+        # If blkid detects anything, it will typically include TYPE=...
+        for line in r.stdout.splitlines():
+            if line.startswith("TYPE="):
+                return True
+        # Sometimes signatures may be detected without TYPE; be conservative:
+        return True
+    return False
+
 def applyChanges( changes ):
     eprint( "Running " + changes )
     
@@ -138,6 +152,10 @@ def create_disk( service_instance, content, vmware_folder, storage, datastore, n
     return find_disk(content,storage,datastore,name)
 
 def formatDisk(disk ):
+    if has_filesystem('/dev/' + disk):
+        eprint("Disk /dev/" + disk + " already has a filesystem, skipping format")
+        return
+    
     eprint("formatting disk")
     fs_type=os.getenv("FS_TYPE", "ext4")
     match fs_type:

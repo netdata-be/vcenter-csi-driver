@@ -1,9 +1,8 @@
 from pyVmomi import vim
 
+import logging
 import os
 import socket
-import pprint
-import sys
 
 from tools.disks import create_disk, remove_disk,remove_fcd_from_vm,prepare_disk,get_obj,find_disk,add_fcd_to_vm,getDeviceName,mount_fcd,umount_fcd
 
@@ -11,78 +10,74 @@ import subprocess
 
 from pyVim.connect import SmartConnect
 
-pp = pprint.PrettyPrinter(stream=sys.stderr)
-
-def eprint(*args, **kwargs):
-    pp.pprint(*args, **kwargs)
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
+)
+logger = logging.getLogger(__name__)
 
 def applyChanges( changes ):
-    eprint( "applyChanges : Running " + changes )
+    logger.info("applyChanges : Running %s", changes)
     
     if os.getenv('PRODUCTION') == "YES!" :
-        eprint("Executing the command!")
+        logger.debug("Executing the command!")
         result = subprocess.run(changes, shell=True, capture_output=True)
-        eprint("Done executing!")
-        eprint(str(result.returncode))
-        eprint(result.stdout.decode())
-        eprint(result.stderr.decode())
+        logger.debug("Done executing! returncode=%s", result.returncode)
+        logger.debug(result.stdout.decode())
+        logger.debug(result.stderr.decode())
         
         return result
     else:
         process = subprocess.run( 'true', shell=True, capture_output=True)
-        eprint(changes)
-        eprint("ignore process, it's not production")
-        eprint(process)
+        logger.info("%s", changes)
+        logger.info("ignore process, it's not production")
+        logger.debug(process)
         return process
 
 
 class DiskManager():
 
     def __init__(self):
-        eprint("connecting to: " + os.getenv('VMWARE_HOST'))
+        logger.info("Connecting to: %s", os.getenv('VMWARE_HOST'))
         self.service_instance = SmartConnect( host=os.getenv('VMWARE_HOST'),
             user=os.getenv('VMWARE_USERNAME'),
             pwd=os.getenv('VMWARE_PASSWORD'),
             disableSslCertValidation=os.getenv('INSECURE_CERTIFICATE') )
-        eprint("Load content menu")
+        logger.debug("Load content menu")
         self.content = self.service_instance.RetrieveContent()
 
-        eprint("Loading container")
+        logger.debug("Loading container")
         self.container = self.content.viewManager.CreateContainerView(
             self.content.rootFolder,
             [vim.HostSystem],
             True)
 
-        eprint("loading data store")
+        logger.info("Loading data store")
         self.datastore = get_obj( self.content, [vim.Datastore], os.getenv('VMWARE_DATASTORE') )    
 
-        eprint("Reading hostname")
+        logger.debug("Reading hostname")
         self.hostname = os.getenv('VMWARE_HOSTNAME', socket.gethostname() )
     def ping(self):
-        eprint("About to ping the vmsphere server");
-        eprint(self.hostname)
+        logger.info("About to ping the vSphere server %s", self.hostname)
         get_obj( self.content, [vim.VirtualMachine], self.hostname)
 
 
     def createDisk(self, folder, name, size ):
-        eprint("Create Disk")
-        eprint(self.hostname)
+        logger.info("Create Disk on host %s", self.hostname)
         disk = create_disk( self.service_instance, self.content, os.getenv('VMWARE_FOLDER', 'fcd/'), self.content.vStorageObjectManager, self.datastore, name, size ) 
-        eprint("Finding [ " + self.hostname + " ] in vCenter to prepare disk")
+        logger.info("Finding [%s] in vCenter to prepare disk", self.hostname)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         prepare_disk( vm, self.datastore, disk )
 
     def removeDisk(self, folder, name):
-        eprint("Search before removing disk")
+        logger.info("Search before removing disk %s", name)
         disk = find_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
-        eprint("Removing disk")
-        eprint(self.hostname)
+        logger.info("Removing disk on host %s", self.hostname)
         remove_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
-        eprint("Remove Disk")
+        logger.info("Remove Disk completed")
 
     def mountDisk(self, name, target):
-        eprint("Mount Disk")
-        eprint(self.hostname)
+        logger.info("Mount Disk on host %s", self.hostname)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         disk = find_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
         if disk is None:
@@ -91,10 +86,7 @@ class DiskManager():
         mount_fcd( '/dev/'+ getDeviceName(unit_number), target )
 
     def umountDisk(self, name, target):
-        eprint("umount Disk")
-        eprint(name)
-        eprint(target)
-        eprint(self.hostname)
+        logger.info("umount Disk %s at %s on host %s", name, target, self.hostname)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         disk = find_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
         umount_fcd( target )

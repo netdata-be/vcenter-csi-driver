@@ -9,8 +9,6 @@ import logging
 import os 
 import sys
 
-import pprint
-
 import grpc
 
 import csi_pb2
@@ -20,17 +18,17 @@ obj = csi_pb2.GetPluginInfoResponse
 obj.name='cloudli_vmware'
 obj.vendor_version='1'
 
-pp = pprint.PrettyPrinter(stream=sys.stderr)
-
-def eprint(*args, **kwargs):
-    pp.pprint(*args, **kwargs)
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
+)
+logger = logging.getLogger(__name__)
 
 if __name__ == '__main__':
-    eprint("Starting gRPC daemon Cloudli-CSI Wamba")
-    logging.basicConfig()
-    eprint("The service is setting up!!!1!!")
+    logger.info("Starting gRPC daemon Cloudli-CSI Wamba")
+    logger.info("The service is setting up")
     
-    eprint(os.environ.get('CSI_ENDPOINT','unix:csi.sock' ))
+    logger.info("CSI endpoint: %s", os.environ.get('CSI_ENDPOINT','unix:csi.sock' ))
     
     monolith = grpc.server(futures.ThreadPoolExecutor(max_workers=1))
 
@@ -48,4 +46,4 @@ if __name__ == '__main__':
     monolith.add_insecure_port( os.environ.get('CSI_ENDPOINT','unix:csi.sock' ) )
     monolith.start()
     monolith.wait_for_termination()
-    eprint("exiting main")
+    logger.info("Exiting main")

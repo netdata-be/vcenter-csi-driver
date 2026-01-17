@@ -3,21 +3,20 @@ import tools.diskmanager
 import csi_pb2
 import csi_pb2_grpc
 import grpc
+import logging
+import os
 
-import sys
-import pprint
-
-
-pp = pprint.PrettyPrinter(stream=sys.stderr)
-
-def eprint(*args, **kwargs):
-    pp.pprint(*args, **kwargs)
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
+)
+logger = logging.getLogger(__name__)
 
 
 class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
     """Provides methods that implement functionality of route guide server."""
     def ControllerGetCapabilities( self,request,context):
-        eprint("ControllerServicer.ControllerGetCapabilities")
+        logger.info("ControllerServicer.ControllerGetCapabilities")
 
         tmp=csi_pb2.ControllerGetCapabilitiesResponse()
 
@@ -31,7 +30,7 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
 
         return tmp
     def ListVolumes(self,request,context):
-        eprint('ControllerServicer.ListVolumes')
+        logger.info('ControllerServicer.ListVolumes')
         tmp = csi_pb2.ListVolumesResponse()
         return tmp
 
@@ -45,10 +44,10 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         return tmp
 
     def CreateVolume(self, request, context):
-        eprint("Received volume create command!");
-        eprint(request)
+        logger.info("Received volume create command")
+        logger.debug(request)
         size=request.capacity_range.limit_bytes
-        eprint(size)
+        logger.info("Requested size (bytes): %s", size)
         # Return a stable ID so callers can reference the volume later
         x = csi_pb2.Volume(capacity_bytes=size, volume_id=request.name)
         r = csi_pb2.CreateVolumeResponse(volume=x)
@@ -60,8 +59,8 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         return r
     def DeleteVolume(self, request, context):
         
-        eprint('Received DeleteVolume')
-        eprint(request)
+        logger.info('Received DeleteVolume for volume_id=%s', request.volume_id)
+        logger.debug(request)
         r = csi_pb2.DeleteVolumeResponse()
         
         obj = tools.diskmanager.DiskManager()
@@ -69,10 +68,10 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         try:
             obj.removeDisk( 'NomadStore/', request.volume_id )
         except PermissionError as exc:
-            eprint(exc)
+            logger.error("Permission denied deleting volume %s: %s", request.volume_id, exc)
             context.abort(grpc.StatusCode.PERMISSION_DENIED, str(exc))
         except Exception as exc:
-            eprint(exc)
+            logger.error("Failed to delete volume %s: %s", request.volume_id, exc)
             context.abort(grpc.StatusCode.INTERNAL, f"Failed to delete volume '{request.volume_id}': {exc}")
 
         return r

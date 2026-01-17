@@ -115,10 +115,13 @@ def remove_disk( content,storage,datastore, name):
         eprint("Already deleted!")
         return
     eprint("Deleting storage")
-    task = storage.DeleteVStorageObject_Task(id=disk,datastore=datastore )
-    eprint("Done deleting storage")
-
-    WaitForTask(task)
+    try:
+        task = storage.DeleteVStorageObject_Task(id=disk,datastore=datastore )
+        eprint("Done deleting storage")
+        WaitForTask(task)
+    except vim.fault.NoPermission as exc:
+        # Bubble up a clearer error to the caller so gRPC can surface it
+        raise PermissionError(f"Permission denied deleting volume '{name}': {exc.msg or 'NoPermission'}") from exc
 
 def create_disk( service_instance, content, vmware_folder, storage, datastore, name, size):
 
@@ -136,7 +139,6 @@ def create_disk( service_instance, content, vmware_folder, storage, datastore, n
     spec.metadata.append( vim.KeyValue(key="isnomad",value="yes") )
     spec.backingSpec = vim.vslm.CreateSpec.DiskFileBackingSpec()
     spec.backingSpec.provisioningType = os.getenv("PROVISIONING_TYPE", "eagerZeroedThick")
-    #spec.backingSpec = vim.vslm.CreateSpec.DiskFileBackingSpec()
     spec.backingSpec.datastore = datastore
     
     eprint("Disk specification:")

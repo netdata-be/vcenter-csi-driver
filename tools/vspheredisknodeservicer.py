@@ -2,6 +2,7 @@ import tools.disks
 import tools.diskmanager
 import csi_pb2
 import csi_pb2_grpc
+import grpc
 
 import sys
 import pprint

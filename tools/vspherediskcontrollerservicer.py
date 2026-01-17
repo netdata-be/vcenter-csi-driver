@@ -2,6 +2,7 @@ import tools.disks
 import tools.diskmanager
 import csi_pb2
 import csi_pb2_grpc
+import grpc
 
 import sys
 import pprint
@@ -48,7 +49,8 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         eprint(request)
         size=request.capacity_range.limit_bytes
         eprint(size)
-        x = csi_pb2.Volume(capacity_bytes=size)
+        # Return a stable ID so callers can reference the volume later
+        x = csi_pb2.Volume(capacity_bytes=size, volume_id=request.name)
         r = csi_pb2.CreateVolumeResponse(volume=x)
         
         obj = tools.diskmanager.DiskManager()
@@ -59,11 +61,18 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
     def DeleteVolume(self, request, context):
         
         eprint('Received DeleteVolume')
-        eprint(request.name)
+        eprint(request)
         r = csi_pb2.DeleteVolumeResponse()
         
         obj = tools.diskmanager.DiskManager()
 
-        obj.deleteDisk( 'NomadStore/', request.name )
+        try:
+            obj.removeDisk( 'NomadStore/', request.volume_id )
+        except PermissionError as exc:
+            eprint(exc)
+            context.abort(grpc.StatusCode.PERMISSION_DENIED, str(exc))
+        except Exception as exc:
+            eprint(exc)
+            context.abort(grpc.StatusCode.INTERNAL, f"Failed to delete volume '{request.volume_id}': {exc}")
 
         return r

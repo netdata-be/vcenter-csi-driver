@@ -17,78 +17,79 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 def applyChanges( changes ):
-    logger.info("applyChanges : Running %s", changes)
+    logger.info("command.start cmd=%s", changes)
     
     if os.getenv('PRODUCTION') == "YES!" :
-        logger.debug("Executing the command!")
+        logger.debug("command.execute env=production cmd=%s", changes)
         result = subprocess.run(changes, shell=True, capture_output=True)
-        logger.debug("Done executing! returncode=%s", result.returncode)
-        logger.debug(result.stdout.decode())
-        logger.debug(result.stderr.decode())
+        logger.debug("command.stdout %s", result.stdout.decode())
+        logger.debug("command.stderr %s", result.stderr.decode())
+        logger.debug("command.returncode=%s", result.returncode)
         
         return result
     else:
         process = subprocess.run( 'true', shell=True, capture_output=True)
-        logger.info("%s", changes)
-        logger.info("ignore process, it's not production")
-        logger.debug(process)
+        logger.info("command.skip env=non-production cmd=%s", changes)
+        logger.debug("command.skip.process %s", process)
         return process
 
 
 class DiskManager():
 
     def __init__(self):
-        logger.info("Connecting to: %s", os.getenv('VMWARE_HOST'))
+        self.hostname = os.getenv('VMWARE_HOSTNAME', socket.gethostname() )
+        logger.info("diskmanager.init connect host=%s", os.getenv('VMWARE_HOST'))
         self.service_instance = SmartConnect( host=os.getenv('VMWARE_HOST'),
             user=os.getenv('VMWARE_USERNAME'),
             pwd=os.getenv('VMWARE_PASSWORD'),
             disableSslCertValidation=os.getenv('INSECURE_CERTIFICATE') )
-        logger.debug("Load content menu")
+        logger.debug("diskmanager.init retrieve_content host=%s", os.getenv('VMWARE_HOST'))
         self.content = self.service_instance.RetrieveContent()
 
-        logger.debug("Loading container")
+        logger.debug("diskmanager.init load_container host=%s", os.getenv('VMWARE_HOST'))
         self.container = self.content.viewManager.CreateContainerView(
             self.content.rootFolder,
             [vim.HostSystem],
             True)
 
-        logger.info("Loading data store")
+        logger.info("diskmanager.init datastore name=%s", os.getenv('VMWARE_DATASTORE'))
         self.datastore = get_obj( self.content, [vim.Datastore], os.getenv('VMWARE_DATASTORE') )    
 
-        logger.debug("Reading hostname")
-        self.hostname = os.getenv('VMWARE_HOSTNAME', socket.gethostname() )
+        logger.debug("diskmanager.init hostname=%s", self.hostname)
     def ping(self):
-        logger.info("About to ping the vSphere server %s", self.hostname)
+        logger.info("diskmanager.ping host=%s", self.hostname)
         get_obj( self.content, [vim.VirtualMachine], self.hostname)
 
 
     def createDisk(self, folder, name, size ):
-        logger.info("Create Disk on host %s", self.hostname)
+        logger.info("diskmanager.create start host=%s volume=%s size_bytes=%s folder=%s", self.hostname, name, size, folder)
         disk = create_disk( self.service_instance, self.content, os.getenv('VMWARE_FOLDER', 'fcd/'), self.content.vStorageObjectManager, self.datastore, name, size ) 
-        logger.info("Finding [%s] in vCenter to prepare disk", self.hostname)
+        logger.info("diskmanager.create prepare vm=%s volume=%s", self.hostname, name)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         prepare_disk( vm, self.datastore, disk )
 
     def removeDisk(self, folder, name):
-        logger.info("Search before removing disk %s", name)
+        logger.info("diskmanager.remove start host=%s volume=%s folder=%s", self.hostname, name, folder)
         disk = find_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
-        logger.info("Removing disk on host %s", self.hostname)
+        logger.debug("diskmanager.remove found=%s host=%s volume=%s", bool(disk), self.hostname, name)
         remove_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
-        logger.info("Remove Disk completed")
+        logger.info("diskmanager.remove complete host=%s volume=%s", self.hostname, name)
 
     def mountDisk(self, name, target):
-        logger.info("Mount Disk on host %s", self.hostname)
+        logger.info("diskmanager.mount start host=%s volume=%s target=%s", self.hostname, name, target)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         disk = find_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
         if disk is None:
             raise ValueError(f"Volume '{name}' not found on datastore '{self.datastore.name}'")
         unit_number = add_fcd_to_vm( vm, disk, self.datastore )
         mount_fcd( '/dev/'+ getDeviceName(unit_number), target )
+        logger.info("diskmanager.mount complete host=%s volume=%s target=%s device=/dev/%s", self.hostname, name, target, getDeviceName(unit_number))
 
     def umountDisk(self, name, target):
-        logger.info("umount Disk %s at %s on host %s", name, target, self.hostname)
+        logger.info("diskmanager.umount start host=%s volume=%s target=%s", self.hostname, name, target)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         disk = find_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
         umount_fcd( target )
         umount_fcd( target )
         remove_fcd_from_vm( vm, disk, self.datastore )
+        logger.info("diskmanager.umount complete host=%s volume=%s target=%s", self.hostname, name, target)

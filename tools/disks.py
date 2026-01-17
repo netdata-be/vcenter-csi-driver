@@ -33,20 +33,19 @@ def has_filesystem(dev: str) -> bool:
     return False
 
 def applyChanges( changes ):
-    logger.info("Running %s", changes)
+    logger.info("command.start cmd=%s", changes)
     
     if os.getenv('PRODUCTION') == "YES!" :
-        logger.debug("On production, executing command")
-        logger.debug(changes)
+        logger.debug("command.execute env=production cmd=%s", changes)
         result = subprocess.run(changes, shell=True, capture_output=True)
-        logger.debug(result.stdout.decode())
-        logger.debug(result.stderr.decode())
-        logger.debug("returncode=%s", result.returncode)
+        logger.debug("command.stdout %s", result.stdout.decode())
+        logger.debug("command.stderr %s", result.stderr.decode())
+        logger.debug("command.returncode=%s", result.returncode)
         return result
     else:
         process = subprocess.run( 'true', shell=True, capture_output=True)
-        logger.info("Ignoring command (not production): %s", changes)
-        logger.debug(process)
+        logger.info("command.skip env=non-production cmd=%s", changes)
+        logger.debug("command.skip.process %s", process)
 
         return process
 
@@ -87,22 +86,25 @@ def get_obj(content, vim_type, name, folder=None, recurse=True):
     return obj
 
 def find_disk( content, storage, datastore, name, raw = False):
-    logger.debug("find_disk: %s", name)
+    ds_name = getattr(datastore, 'name', datastore)
+    logger.debug("disk.find start name=%s datastore=%s", name, ds_name)
     for i in storage.ListVStorageObject(datastore=datastore) :
         try:
             vStorageObject = storage.RetrieveVStorageObject(datastore=datastore,id=i)
             if ( vStorageObject.config.name == name ):
-                logger.info("Found disk with name '%s' at path '%s'", vStorageObject.config.name, vStorageObject.config.backing.filePath)
+                logger.info("disk.find success name=%s datastore=%s path=%s", vStorageObject.config.name, ds_name, vStorageObject.config.backing.filePath)
                 if raw : 
                     return i
                 else:
                     return vStorageObject
         except:
             continue
-    logger.info("Can't find disk %s", name)
+    logger.info("disk.find not_found name=%s datastore=%s", name, ds_name)
     return None
 def prepare_disk(vm, datastore, disk):
-    logger.info("Preparing disk")
+    disk_name = getattr(getattr(disk, "config", None), "name", "<unknown>")
+    ds_name = getattr(datastore, 'name', datastore)
+    logger.info("disk.prepare start name=%s vm=%s datastore=%s", disk_name, vm.name, ds_name)
     diskUnit = add_fcd_to_vm( vm, disk, datastore )
     formatDisk( getDeviceName(diskUnit) )
     remove_fcd_from_vm(vm, disk, datastore)
@@ -111,12 +113,14 @@ def remove_disk( content,storage,datastore, name):
     disk = find_disk(content,storage,datastore,name, True)
 
     if disk == None : 
-        logger.info("Volume %s already deleted", name)
+        ds_name = getattr(datastore, 'name', datastore)
+        logger.info("disk.remove already_deleted name=%s datastore=%s", name, ds_name)
         return
-    logger.info("Deleting storage for volume %s", name)
+    ds_name = getattr(datastore, 'name', datastore)
+    logger.info("disk.remove start name=%s datastore=%s", name, ds_name)
     try:
         task = storage.DeleteVStorageObject_Task(id=disk,datastore=datastore )
-        logger.info("DeleteVStorageObject task submitted for %s", name)
+        logger.info("disk.remove submitted name=%s datastore=%s", name, ds_name)
         WaitForTask(task)
     except vim.fault.NoPermission as exc:
         # Bubble up a clearer error to the caller so gRPC can surface it
@@ -127,13 +131,15 @@ def create_disk( service_instance, content, vmware_folder, storage, datastore, n
     disk = find_disk(content,storage,datastore,name)
     
     if ( disk != None ):
-        logger.info("Found an existing disk with the same identity, returning it instead")
+        ds_name = getattr(datastore, 'name', datastore)
+        logger.info("disk.create exists name=%s datastore=%s", name, ds_name)
         return disk
 
     spec = vim.vslm.CreateSpec()
     spec.name = str(name)
     spec.capacityInMB = int( round(size / 1000 / 1000 ) ) # bytes in, megabytes out
-    logger.info("Creating disk of size %s MB", spec.capacityInMB)
+    ds_name = getattr(datastore, 'name', datastore)
+    logger.info("disk.create start name=%s sizeMB=%s datastore=%s folder=%s", name, spec.capacityInMB, ds_name, vmware_folder)
     spec.metadata.append( vim.KeyValue(key="isnomad",value="yes") )
     spec.backingSpec = vim.vslm.CreateSpec.DiskFileBackingSpec()
     spec.backingSpec.provisioningType = os.getenv("PROVISIONING_TYPE", "eagerZeroedThick")
@@ -149,10 +155,10 @@ def create_disk( service_instance, content, vmware_folder, storage, datastore, n
 
 def formatDisk(disk ):
     if has_filesystem('/dev/' + disk):
-        logger.info("Disk /dev/%s already has a filesystem, skipping format", disk)
+        logger.info("disk.format skip device=/dev/%s reason=has_filesystem", disk)
         return
     
-    logger.info("Formatting disk /dev/%s", disk)
+    logger.info("disk.format start device=/dev/%s fs=%s", disk, os.getenv("FS_TYPE", "ext4"))
     fs_type=os.getenv("FS_TYPE", "ext4")
     match fs_type:
         case 'ext4':
@@ -161,7 +167,7 @@ def formatDisk(disk ):
             r = applyChanges('mkfs.xfs /dev/' + disk)
     if r.returncode != 0:
         raise Exception("Failed to format disk :" + r.stderr.decode() )
-    logger.debug("Formatted disk /dev/%s", disk)
+    logger.info("disk.format complete device=/dev/%s", disk)
 
 def getDeviceName( diskUnit ):
     deviceName = 'sd' + chr( 97 + diskUnit )
@@ -175,10 +181,11 @@ def add_fcd_to_vm(vm, vdisk, datastore):
     """
     unit_number = 0
     found = None
-    logger.info("Fetching devices attached to %s", vm.name)
+    ds_name = getattr(datastore, 'name', datastore)
+    logger.info("vm.disk.attach scan vm=%s datastore=%s backing=%s", vm.name, ds_name, vdisk.config.backing.filePath)
     for dev in vm.config.hardware.device:
         if hasattr(dev.backing, 'fileName'):
-            logger.debug("Device unitNumber: %s with backing fileName: %s", dev.unitNumber, dev.backing.fileName)
+            logger.debug("vm.disk.attach device vm=%s unit=%s backing=%s", vm.name, dev.unitNumber, dev.backing.fileName)
 
             if ( dev.backing.fileName == vdisk.config.backing.filePath ):
                 found = dev
@@ -195,10 +202,10 @@ def add_fcd_to_vm(vm, vdisk, datastore):
             controller = dev
 
     if found != None :
-        logger.info("Disk already mounted at unit_number %s", unit_number)
-        logger.debug(dev)
+        logger.info("vm.disk.attach already_present vm=%s unit=%s backing=%s", vm.name, unit_number, vdisk.config.backing.filePath)
+        logger.debug("vm.disk.attach device_detail %s", dev)
     else:
-        logger.info("Found empty sd slot %s", unit_number)
+        logger.info("vm.disk.attach add vm=%s unit=%s backing=%s controller=%s", vm.name, unit_number, vdisk.config.backing.filePath, controller.key)
         # Setting backings
         spec = vim.vm.ConfigSpec()
         disk_spec = vim.vm.device.VirtualDeviceSpec()
@@ -230,30 +237,32 @@ def add_fcd_to_vm(vm, vdisk, datastore):
     # Refresh any existing hardware
     applyChanges('echo "1" > /sys/class/block/'+getDeviceName(unit_number)+'/device/rescan')
 
-    logger.info("Waiting for kernel to finish scanning")
+    logger.info("vm.disk.attach rescan vm=%s unit=%s", vm.name, unit_number)
     time.sleep(1)
 
-    logger.info("Disk added to virtual host %s, checking mounts", socket.gethostname())
+    logger.info("vm.disk.attach checking mounts host=%s device=/dev/%s", socket.gethostname(), getDeviceName(unit_number))
 
     mounts = []
     with open('/proc/mounts','r') as f:
         mounts = [line.split()[0] for line in f.readlines()]   
     
-    logger.debug("Current mounts: %s", mounts)
+    logger.debug("vm.disk.attach mounts %s", mounts)
 
     while "/dev/" + getDeviceName(unit_number) in mounts :
-        logger.info("Device /dev/%s already mounted, attempting to unmount", getDeviceName(unit_number))
+        logger.info("vm.disk.attach pre_unmount device=/dev/%s", getDeviceName(unit_number))
         r=applyChanges("umount /dev/" + getDeviceName(unit_number) )
         if r.returncode != 0 :
             raise Exception("Non zero return code from execution of " + str(r.stderr) )
 
-    logger.info("Disk connection complete")
+    logger.info("vm.disk.attach complete vm=%s unit=%s device=/dev/%s", vm.name, unit_number, getDeviceName(unit_number))
 
     return unit_number
 def umount_fcd( disk ):
+    logger.info("vm.disk.umount device=%s", disk)
     applyChanges("umount " + disk +' || true ')
 
 def mount_fcd( disk, target ):
+    logger.info("vm.disk.mount device=%s target=%s", disk, target)
     os.mkdir( target )
 
     result = applyChanges("mount " + disk + " " + target)
@@ -267,10 +276,11 @@ def remove_fcd_from_vm(vm, vdisk, datastore):
     """
     Remove first class disk from vm
     """
-    logger.info("remove_fcd_from_vm")
+    ds_name = getattr(datastore, 'name', datastore)
+    logger.info("vm.disk.detach start vm=%s datastore=%s backing=%s", vm.name, ds_name, getattr(vdisk.config.backing, "filePath", "<unknown>") if vdisk else "<none>")
     unit_number = 0
     if vdisk == None : 
-        logger.info("No disk, nothing to disconnect from VM %s", vm.name)
+        logger.info("vm.disk.detach skip vm=%s reason=no_disk", vm.name)
         return 
     found = 0
     for dev in vm.config.hardware.device:
@@ -297,7 +307,7 @@ def remove_fcd_from_vm(vm, vdisk, datastore):
     spec.deviceChange = [virtual_hdd_spec]
     WaitForTask(vm.ReconfigVM_Task(spec=spec))
 
-    logger.info("Disk was removed from VM %s", vm.name)
+    logger.info("vm.disk.detach complete vm=%s unit=%s", vm.name, unit_number)
     
     return True
    

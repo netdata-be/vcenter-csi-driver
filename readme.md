@@ -61,6 +61,12 @@ Use this variable to allow insecure certificates
 INSECURE_CERTIFICATE=1
 ```
 
+Control logging verbosity with `LOG_LEVEL`. Supported values are standard Python levels (e.g. `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). If unset, the default is `INFO`. Example:
+
+```
+LOG_LEVEL=DEBUG
+```
+
 Enter your vmcenter credentials here
 
 ```
@@ -284,7 +290,6 @@ This plugin has been tested with Nomad 1.4.3 and vcenter v.7. Testing is still o
 * Volume creation filenames is garbage ( fcd/hash.vmdk )
 * Add notes to readme about adding an existing volume
 * Add full disk encryption
-
 
 
 

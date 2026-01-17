@@ -25,11 +25,11 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 if __name__ == '__main__':
-    logger.info("Starting gRPC daemon Cloudli-CSI Wamba")
-    logger.info("The service is setting up")
-    
-    logger.info("CSI endpoint: %s", os.environ.get('CSI_ENDPOINT','unix:csi.sock' ))
-    
+    endpoint = os.environ.get('CSI_ENDPOINT','unix:csi.sock' )
+    node_enabled = os.getenv("CSI_NODE", "1")
+    controller_enabled = os.getenv("CSI_CONTROLLER", "1")
+    logger.info("server.start endpoint=%s node_enabled=%s controller_enabled=%s", endpoint, node_enabled, controller_enabled)
+
     monolith = grpc.server(futures.ThreadPoolExecutor(max_workers=1))
 
     # Add identity service - common services between Node and service 
@@ -43,7 +43,8 @@ if __name__ == '__main__':
     if os.getenv( "CSI_CONTROLLER", "1" ):
         csi_pb2_grpc.add_ControllerServicer_to_server( tools.vspherediskcontrollerservicer.VSphereDiskControllerServicer(), monolith )  
     
-    monolith.add_insecure_port( os.environ.get('CSI_ENDPOINT','unix:csi.sock' ) )
+    monolith.add_insecure_port( endpoint )
     monolith.start()
+    logger.info("server.started endpoint=%s", endpoint)
     monolith.wait_for_termination()
-    logger.info("Exiting main")
+    logger.info("server.stopped endpoint=%s", endpoint)

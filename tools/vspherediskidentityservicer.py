@@ -14,13 +14,13 @@ logger = logging.getLogger(__name__)
 class VSphereDiskIdentityServicer(csi_pb2_grpc.IdentityServicer):
     """Provides methods that implement functionality of route guide server."""
     def GetPluginInfo(self, request, context):
-        logger.info('IdentityService.GetPluginInfo')
+        logger.info('identity.get_plugin_info')
         obj = csi_pb2.GetPluginInfoResponse()
         obj.name='cloudli_vmware'
         obj.vendor_version='1'
         return obj
     def GetPluginCapabilities(self, request, context):
-        logger.info('IdentityService.GetPluginCapabilities')
+        logger.info('identity.get_plugin_capabilities')
 
         tmp = csi_pb2.GetPluginCapabilitiesResponse()
         tmp3=csi_pb2.PluginCapability.Service(type=1)
@@ -28,7 +28,7 @@ class VSphereDiskIdentityServicer(csi_pb2_grpc.IdentityServicer):
         tmp.capabilities.append(tmp2)
         return tmp
     def Probe(self,request,context):
-        logger.info('IdentityService.Probe')
+        logger.info('identity.probe')
         obj = tools.diskmanager.DiskManager()
         obj.ping()
         return csi_pb2.ProbeResponse()

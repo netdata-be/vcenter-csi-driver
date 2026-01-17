@@ -85,9 +85,11 @@ class DiskManager():
         eprint(self.hostname)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         disk = find_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
-        r = add_fcd_to_vm( vm, disk, self.datastore )
-        mount_fcd( '/dev/'+ getDeviceName(r), target )
-    
+        if disk is None:
+            raise ValueError(f"Volume '{name}' not found on datastore '{self.datastore.name}'")
+        unit_number = add_fcd_to_vm( vm, disk, self.datastore )
+        mount_fcd( '/dev/'+ getDeviceName(unit_number), target )
+
     def umountDisk(self, name, target):
         eprint("umount Disk")
         eprint(name)

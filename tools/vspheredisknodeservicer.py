@@ -31,7 +31,14 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
     def NodePublishVolume( self, request, context):
         eprint(request)
         obj = tools.diskmanager.DiskManager()
-        obj.mountDisk( request.volume_id, request.target_path  )
+        try:
+            obj.mountDisk( request.volume_id, request.target_path  )
+        except ValueError as exc:
+            eprint(exc)
+            context.abort(grpc.StatusCode.NOT_FOUND, str(exc))
+        except Exception as exc:
+            eprint(exc)
+            context.abort(grpc.StatusCode.INTERNAL, f"Failed to publish volume: {exc}")
         return csi_pb2.NodePublishVolumeResponse()
     def NodeGetCapabilities(self, request, context):
 

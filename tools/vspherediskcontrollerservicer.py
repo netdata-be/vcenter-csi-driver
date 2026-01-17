@@ -81,3 +81,64 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
             context.abort(grpc.StatusCode.INTERNAL, f"Failed to delete volume '{request.volume_id}': {exc}")
 
         return r
+
+    def ValidateVolumeCapabilities(self, request, context):
+        logger.info("controller.validate_volume volume_id=%s", request.volume_id)
+        logger.debug("controller.validate_volume.request %s", request)
+
+        if not request.volume_id:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "volume_id is required")
+        if not request.volume_capabilities:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "volume_capabilities are required")
+
+        try:
+            manager = tools.diskmanager.DiskManager()
+            disk = tools.disks.find_disk(
+                manager.content,
+                manager.content.vStorageObjectManager,
+                manager.datastore,
+                request.volume_id,
+            )
+        except Exception as exc:
+            logger.error("controller.validate_volume failed volume_id=%s error=%s", request.volume_id, exc)
+            context.abort(grpc.StatusCode.INTERNAL, f"Failed to validate volume '{request.volume_id}': {exc}")
+
+        if disk is None:
+            logger.error("controller.validate_volume not_found volume_id=%s", request.volume_id)
+            context.abort(grpc.StatusCode.NOT_FOUND, f"Volume '{request.volume_id}' not found")
+
+        supported_access_modes = {
+            csi_pb2.VolumeCapability.AccessMode.SINGLE_NODE_WRITER,
+            csi_pb2.VolumeCapability.AccessMode.SINGLE_NODE_SINGLE_WRITER,
+            csi_pb2.VolumeCapability.AccessMode.SINGLE_NODE_MULTI_WRITER,
+        }
+
+        errors = []
+        for capability in request.volume_capabilities:
+            access_type = capability.WhichOneof("access_type")
+            if access_type != "mount":
+                errors.append("only mount access_type is supported")
+                continue
+
+            try:
+                tools.disks._resolve_fs_type(capability.mount.fs_type)
+            except ValueError as exc:
+                errors.append(str(exc))
+
+            if capability.access_mode.mode not in supported_access_modes:
+                try:
+                    mode_name = csi_pb2.VolumeCapability.AccessMode.Mode.Name(capability.access_mode.mode)
+                except ValueError:
+                    mode_name = str(capability.access_mode.mode)
+                errors.append(f"unsupported access_mode '{mode_name}'")
+
+        if errors:
+            message = "; ".join(sorted(set(errors)))
+            logger.error("controller.validate_volume unsupported volume_id=%s reason=%s", request.volume_id, message)
+            return csi_pb2.ValidateVolumeCapabilitiesResponse(message=message)
+
+        confirmed = csi_pb2.ValidateVolumeCapabilitiesResponse.Confirmed()
+        confirmed.volume_capabilities.extend(request.volume_capabilities)
+
+        logger.info("controller.validate_volume success volume_id=%s", request.volume_id)
+        return csi_pb2.ValidateVolumeCapabilitiesResponse(confirmed=confirmed)

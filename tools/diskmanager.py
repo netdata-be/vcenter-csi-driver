@@ -3,12 +3,14 @@ from pyVmomi import vim
 import logging
 import os
 import socket
+import math
 
 from tools.disks import create_disk, remove_disk,remove_fcd_from_vm,prepare_disk,get_obj,find_disk,add_fcd_to_vm,getDeviceName,mount_fcd,umount_fcd
 
 import subprocess
 
 from pyVim.connect import SmartConnect
+from pyVim.task import WaitForTask
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -74,6 +76,37 @@ class DiskManager():
         logger.debug("diskmanager.remove found=%s host=%s volume=%s", bool(disk), self.hostname, name)
         remove_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
         logger.info("diskmanager.remove complete host=%s volume=%s", self.hostname, name)
+
+    def expandDisk(self, name, new_size_bytes):
+        logger.info("diskmanager.expand start host=%s volume=%s new_size_bytes=%s", self.hostname, name, new_size_bytes)
+
+        ds_name = os.getenv('VMWARE_DATASTORE')
+        if not ds_name:
+            raise ValueError("VMWARE_DATASTORE is not set")
+        datastore = get_obj(self.content, [vim.Datastore], ds_name)
+
+        disk = find_disk(self.content, self.content.vStorageObjectManager, datastore, name)
+        if disk is None:
+            raise FileNotFoundError(f"Volume '{name}' not found on datastore '{ds_name}'")
+
+        current_bytes = int(disk.config.capacityInMB) * 1024 * 1024
+        if new_size_bytes < current_bytes:
+            raise ValueError(f"Cannot shrink volume '{name}' from {current_bytes} to {new_size_bytes} bytes")
+        if new_size_bytes == current_bytes:
+            logger.info("diskmanager.expand no-op volume=%s size_bytes=%s", name, current_bytes)
+            return current_bytes
+
+        new_size_mb = int(math.ceil(new_size_bytes / 1024 / 1024))
+        disk_id = find_disk(self.content, self.content.vStorageObjectManager, datastore, name, raw=True)
+        logger.info("diskmanager.expand submit volume=%s current_mb=%s new_mb=%s", name, disk.config.capacityInMB, new_size_mb)
+        task = self.content.vStorageObjectManager.ExtendDisk_Task(
+            id=disk_id,
+            datastore=datastore,
+            newCapacityInMB=new_size_mb,
+        )
+        WaitForTask(task)
+        logger.info("diskmanager.expand complete volume=%s new_mb=%s", name, new_size_mb)
+        return new_size_mb * 1024 * 1024
 
     def mountDisk(self, name, target, fs_type=None, mount_flags=None):
         logger.info("diskmanager.mount start host=%s volume=%s target=%s fs=%s mount_flags=%s", self.hostname, name, target, fs_type, mount_flags)

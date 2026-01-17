@@ -28,6 +28,10 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         tmp2 = csi_pb2.ControllerServiceCapability(rpc=tmp3)
         tmp.capabilities.append(tmp2)
 
+        tmp3 = csi_pb2.ControllerServiceCapability.RPC(type=9)
+        tmp2 = csi_pb2.ControllerServiceCapability(rpc=tmp3)
+        tmp.capabilities.append(tmp2)
+
         return tmp
     def ListVolumes(self,request,context):
         logger.info('controller.list_volumes')
@@ -81,6 +85,47 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
             context.abort(grpc.StatusCode.INTERNAL, f"Failed to delete volume '{request.volume_id}': {exc}")
 
         return r
+
+    def ControllerExpandVolume(self, request, context):
+        logger.info("controller.expand_volume volume_id=%s", request.volume_id)
+        logger.debug("controller.expand_volume.request %s", request)
+
+        if not request.volume_id:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "volume_id is required")
+        if not request.capacity_range:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "capacity_range is required")
+
+        required = int(request.capacity_range.required_bytes)
+        limit = int(request.capacity_range.limit_bytes)
+        if required < 0 or limit < 0:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "capacity_range values must be non-negative")
+        if required and limit and limit < required:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "limit_bytes must be >= required_bytes")
+
+        requested = max(required, limit)
+        if requested <= 0:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Requested capacity must be greater than zero")
+
+        manager = tools.diskmanager.DiskManager()
+        try:
+            if not os.getenv("VMWARE_DATASTORE"):
+                context.abort(grpc.StatusCode.FAILED_PRECONDITION, "VMWARE_DATASTORE is not configured")
+            new_size = manager.expandDisk(request.volume_id, requested)
+        except FileNotFoundError as exc:
+            logger.error("controller.expand_volume not_found volume_id=%s error=%s", request.volume_id, exc)
+            context.abort(grpc.StatusCode.NOT_FOUND, str(exc))
+        except ValueError as exc:
+            logger.error("controller.expand_volume invalid volume_id=%s error=%s", request.volume_id, exc)
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+        except Exception as exc:
+            logger.error("controller.expand_volume failed volume_id=%s error=%s", request.volume_id, exc)
+            context.abort(grpc.StatusCode.INTERNAL, f"Failed to expand volume '{request.volume_id}': {exc}")
+
+        logger.info("controller.expand_volume success volume_id=%s new_size_bytes=%s", request.volume_id, new_size)
+        return csi_pb2.ControllerExpandVolumeResponse(
+            capacity_bytes=new_size,
+            node_expansion_required=False,
+        )
 
     def ValidateVolumeCapabilities(self, request, context):
         logger.info("controller.validate_volume volume_id=%s", request.volume_id)

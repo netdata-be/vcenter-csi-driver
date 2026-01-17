@@ -5,6 +5,7 @@ import logging
 import time
 import os
 import socket
+import math
 
 from subprocess import CalledProcessError
 
@@ -147,7 +148,7 @@ def create_disk( service_instance, content, vmware_folder, storage, datastore, n
 
     spec = vim.vslm.CreateSpec()
     spec.name = str(name)
-    spec.capacityInMB = int( round(size / 1000 / 1000 ) ) # bytes in, megabytes out
+    spec.capacityInMB = int(math.ceil(size / 1024 / 1024))
     ds_name = getattr(datastore, 'name', datastore)
     logger.info("disk.create start name=%s sizeMB=%s datastore=%s folder=%s", name, spec.capacityInMB, ds_name, vmware_folder)
     spec.metadata.append( vim.KeyValue(key="isnomad",value="yes") )

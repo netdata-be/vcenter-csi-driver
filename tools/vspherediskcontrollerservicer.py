@@ -124,7 +124,7 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         logger.info("controller.expand_volume success volume_id=%s new_size_bytes=%s", request.volume_id, new_size)
         return csi_pb2.ControllerExpandVolumeResponse(
             capacity_bytes=new_size,
-            node_expansion_required=False,
+            node_expansion_required=True,
         )
 
     def ValidateVolumeCapabilities(self, request, context):

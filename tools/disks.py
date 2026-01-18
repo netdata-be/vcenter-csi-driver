@@ -241,13 +241,7 @@ def add_fcd_to_vm(vm, vdisk, datastore):
         # Wait for VM to finish deployment
         WaitForTask( task )
 
-    # Tell scsi to rescan the bus for new hardware
-    applyChanges('echo "- - -" > /sys/class/scsi_host/host2/scan' )
-    applyChanges('echo "- - -" > /sys/class/scsi_host/host0/scan' )
-    applyChanges('echo "- - -" > /sys/class/scsi_host/host1/scan' )
-
-    # Refresh any existing hardware
-    applyChanges('echo "1" > /sys/class/block/'+getDeviceName(unit_number)+'/device/rescan')
+    rescan_disk(unit_number)
 
     logger.info("vm.disk.attach rescan vm=%s unit=%s", vm.name, unit_number)
     time.sleep(1)
@@ -272,6 +266,13 @@ def add_fcd_to_vm(vm, vdisk, datastore):
 def umount_fcd( disk ):
     logger.info("vm.disk.umount device=%s", disk)
     applyChanges("umount " + disk +' || true ')
+
+def rescan_disk(unit_number: int):
+    """Trigger SCSI bus and device rescan for the given unit number."""
+    applyChanges('echo "- - -" > /sys/class/scsi_host/host2/scan' )
+    applyChanges('echo "- - -" > /sys/class/scsi_host/host0/scan' )
+    applyChanges('echo "- - -" > /sys/class/scsi_host/host1/scan' )
+    applyChanges('echo "1" > /sys/class/block/'+getDeviceName(unit_number)+'/device/rescan')
 
 def mount_fcd( disk, target, fs_type=None, mount_flags=None ):
     logger.info("vm.disk.mount device=%s target=%s fs=%s mount_flags=%s", disk, target, fs_type, mount_flags)

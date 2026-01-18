@@ -55,9 +55,74 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
         return csi_pb2.NodePublishVolumeResponse()
     def NodeGetCapabilities(self, request, context):
 
-        tmp = csi_pb2.NodeGetCapabilitiesResponse()
-
         logger.info("node.get_capabilities")
 
+        tmp = csi_pb2.NodeGetCapabilitiesResponse()
+
+        tmp3 = csi_pb2.NodeServiceCapability.RPC(type=3)
+        tmp2 = csi_pb2.NodeServiceCapability(rpc=tmp3)
+        tmp.capabilities.append(tmp2)
+
         return tmp
-        
+
+    def NodeExpandVolume(self, request, context):
+        logger.info("node.expand_volume volume_id=%s volume_path=%s staging_path=%s", request.volume_id, request.volume_path, request.staging_target_path)
+        logger.debug("node.expand_volume.request %s", request)
+
+        if not request.volume_id:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "volume_id is required")
+
+        mount_path = request.volume_path or request.staging_target_path
+        if not mount_path:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "volume_path or staging_target_path is required")
+
+        mount_path = os.path.abspath(mount_path)
+
+        mount_entry = None
+        with open("/proc/mounts", "r") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                device, target, fs_type = parts[0], parts[1], parts[2]
+                if target == mount_path:
+                    mount_entry = (device, fs_type)
+                    break
+
+        if mount_entry is None:
+            logger.error("node.expand_volume mount_not_found volume_id=%s path=%s", request.volume_id, mount_path)
+            context.abort(grpc.StatusCode.NOT_FOUND, f"Mount point '{mount_path}' not found")
+
+        device, fs_type = mount_entry
+        if fs_type not in ("ext4", "xfs"):
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"Unsupported filesystem type '{fs_type}' for expansion")
+
+        logger.info("node.expand_volume grow volume_id=%s device=%s fs=%s", request.volume_id, device, fs_type)
+        device_basename = os.path.basename(device)
+        unit_number = None
+        if device_basename.startswith("sd") and len(device_basename) >= 3 and device_basename[2].isalpha():
+            unit_number = ord(device_basename[2].lower()) - ord("a")
+            if 0 <= unit_number < 26:
+                try:
+                    tools.disks.rescan_disk(unit_number)
+                except Exception as exc:
+                    logger.warning("node.expand_volume rescan_failed volume_id=%s device=%s error=%s", request.volume_id, device, exc)
+            else:
+                logger.warning("node.expand_volume rescan_skip invalid_unit volume_id=%s device=%s", request.volume_id, device)
+        else:
+            logger.warning("node.expand_volume rescan_skip unrecognized_device volume_id=%s device=%s", request.volume_id, device)
+
+        if fs_type == "xfs":
+            result = tools.disks.applyChanges(f"xfs_growfs {mount_path}")
+        else:
+            result = tools.disks.applyChanges(f"resize2fs {device}")
+
+        if result.returncode != 0:
+            logger.error("node.expand_volume failed volume_id=%s device=%s fs=%s stderr=%s", request.volume_id, device, fs_type, result.stderr.decode())
+            context.abort(grpc.StatusCode.INTERNAL, f"Failed to expand filesystem: {result.stderr.decode().strip()}")
+
+        stat = os.statvfs(mount_path)
+        capacity_bytes = stat.f_frsize * stat.f_blocks
+
+        logger.info("node.expand_volume complete volume_id=%s new_capacity_bytes=%s", request.volume_id, capacity_bytes)
+        return csi_pb2.NodeExpandVolumeResponse(capacity_bytes=capacity_bytes)

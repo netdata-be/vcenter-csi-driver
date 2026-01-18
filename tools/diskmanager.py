@@ -89,24 +89,53 @@ class DiskManager():
         if disk is None:
             raise FileNotFoundError(f"Volume '{name}' not found on datastore '{ds_name}'")
 
-        current_bytes = int(disk.config.capacityInMB) * 1024 * 1024
-        if new_size_bytes < current_bytes:
-            raise ValueError(f"Cannot shrink volume '{name}' from {current_bytes} to {new_size_bytes} bytes")
-        if new_size_bytes == current_bytes:
+        mib = 1024 * 1024
+        current_mb = int(disk.config.capacityInMB)
+        current_bytes = current_mb * mib
+
+        requested_mb = int(math.ceil(new_size_bytes / mib))
+        requested_bytes_aligned = requested_mb * mib
+
+        if requested_bytes_aligned < current_bytes:
+            raise ValueError(
+                f"Cannot shrink volume '{name}' from {current_bytes} to {new_size_bytes} bytes"
+            )
+        if requested_bytes_aligned == current_bytes:
             logger.info("diskmanager.expand no-op volume=%s size_bytes=%s", name, current_bytes)
             return current_bytes
 
-        new_size_mb = int(math.ceil(new_size_bytes / 1024 / 1024))
+        new_size_mb = requested_mb
         disk_id = find_disk(self.content, self.content.vStorageObjectManager, datastore, name, raw=True)
         logger.info("diskmanager.expand submit volume=%s current_mb=%s new_mb=%s", name, disk.config.capacityInMB, new_size_mb)
-        task = self.content.vStorageObjectManager.ExtendDisk_Task(
-            id=disk_id,
-            datastore=datastore,
-            newCapacityInMB=new_size_mb,
-        )
-        WaitForTask(task)
-        logger.info("diskmanager.expand complete volume=%s new_mb=%s", name, new_size_mb)
-        return new_size_mb * 1024 * 1024
+        def _current_capacity_bytes():
+            refreshed = find_disk(self.content, self.content.vStorageObjectManager, datastore, name)
+            if refreshed is None:
+                return None
+            return int(refreshed.config.capacityInMB) * mib
+
+        try:
+            task = self.content.vStorageObjectManager.ExtendDisk_Task(
+                id=disk_id,
+                datastore=datastore,
+                newCapacityInMB=new_size_mb,
+            )
+            WaitForTask(task)
+        except vim.fault.NoPermission as exc:
+            expanded_bytes = _current_capacity_bytes()
+            if expanded_bytes is not None and expanded_bytes >= requested_bytes_aligned:
+                logger.warning("diskmanager.expand permission_warning_ignored volume=%s expanded_bytes=%s requested_bytes=%s", name, expanded_bytes, requested_bytes_aligned)
+                return expanded_bytes
+            raise PermissionError(f"Permission denied expanding volume '{name}': {exc.msg or 'NoPermission'}") from exc
+        except Exception as exc:
+            expanded_bytes = _current_capacity_bytes()
+            if expanded_bytes is not None and expanded_bytes >= requested_bytes_aligned:
+                logger.warning("diskmanager.expand ignored_error volume=%s expanded_bytes=%s requested_bytes=%s error=%s", name, expanded_bytes, requested_bytes_aligned, exc)
+                return expanded_bytes
+            raise
+
+        final_bytes = _current_capacity_bytes() or (new_size_mb * mib)
+        logger.info("diskmanager.expand complete volume=%s new_bytes=%s", name, final_bytes)
+        return final_bytes
 
     def mountDisk(self, name, target, fs_type=None, mount_flags=None):
         logger.info("diskmanager.mount start host=%s volume=%s target=%s fs=%s mount_flags=%s", self.hostname, name, target, fs_type, mount_flags)

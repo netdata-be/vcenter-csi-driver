@@ -38,7 +38,7 @@ def applyChanges( changes ):
 
 class DiskManager():
 
-    def __init__(self):
+    def __init__(self, datastore_name=None):
         self.hostname = os.getenv('VMWARE_HOSTNAME', socket.gethostname() )
         logger.info("diskmanager.init connect host=%s", os.getenv('VMWARE_HOST'))
         self.service_instance = SmartConnect( host=os.getenv('VMWARE_HOST'),
@@ -48,16 +48,114 @@ class DiskManager():
         logger.debug("diskmanager.init retrieve_content host=%s", os.getenv('VMWARE_HOST'))
         self.content = self.service_instance.RetrieveContent()
 
+        self.datacenter_name = os.getenv('VMWARE_DATACENTER')
+        self.datacenter = None
+        if self.datacenter_name:
+            self.datacenter = self._get_datacenter(self.datacenter_name)
+            logger.info("diskmanager.init datacenter name=%s", getattr(self.datacenter, 'name', self.datacenter_name))
+        else:
+            logger.info("diskmanager.init datacenter not specified; using all datacenters")
+
         logger.debug("diskmanager.init load_container host=%s", os.getenv('VMWARE_HOST'))
         self.container = self.content.viewManager.CreateContainerView(
             self.content.rootFolder,
             [vim.HostSystem],
             True)
 
-        logger.info("diskmanager.init datastore name=%s", os.getenv('VMWARE_DATASTORE'))
-        self.datastore = get_obj( self.content, [vim.Datastore], os.getenv('VMWARE_DATASTORE') )    
+        self.storage = self.content.vStorageObjectManager
+        self.datastore_name = datastore_name or os.getenv('VMWARE_DATASTORE')
+        self.datastore = None
+        if self.datastore_name:
+            self.datastore = self._get_datastore(self.datastore_name)
+            logger.info("diskmanager.init datastore name=%s", getattr(self.datastore, 'name', self.datastore_name))
+        else:
+            logger.info("diskmanager.init datastore not preset; will resolve per-volume")
 
         logger.debug("diskmanager.init hostname=%s", self.hostname)
+
+    def _get_datastore(self, datastore_name):
+        logger.debug("diskmanager.datastore.lookup name=%s", datastore_name)
+        available = self._available_datastores_str()
+        if not datastore_name:
+            raise ValueError(f"Datastore '<unspecified>' not found. Available datastores: {available}")
+        try:
+            datastore = get_obj(self.content, [vim.Datastore], datastore_name)
+        except Exception as exc:
+            logger.error("diskmanager.datastore.lookup_failed name=%s error=%s", datastore_name, exc)
+            raise ValueError(f"Datastore '{datastore_name}' not found. Available datastores: {available}") from exc
+        self.datastore_name = getattr(datastore, 'name', datastore_name)
+        return datastore
+
+    def _require_datastore(self):
+        if not self.datastore:
+            available = self._available_datastores_str()
+            raise ValueError(f"Datastore '{self.datastore_name or '<unspecified>'}' not found. Available datastores: {available}")
+        return self.datastore
+
+    def _list_datastores(self):
+        if self.datacenter:
+            return list(getattr(self.datacenter, "datastore", []) or [])
+        view = self.content.viewManager.CreateContainerView(self.content.rootFolder, [vim.Datastore], True)
+        try:
+            datastores = list(view.view)
+        finally:
+            view.Destroy()
+        return datastores
+
+    def _available_datastores_str(self):
+        try:
+            names = [getattr(ds, 'name', str(ds)) for ds in self._list_datastores()]
+        except Exception as exc:
+            logger.warning("diskmanager.datastores.list_failed error=%s", exc)
+            names = []
+        return ", ".join(names) if names else "<none>"
+
+    def _get_datacenter(self, datacenter_name):
+        logger.debug("diskmanager.datacenter.lookup name=%s", datacenter_name)
+        if not datacenter_name:
+            return None
+        try:
+            return get_obj(self.content, [vim.Datacenter], datacenter_name)
+        except Exception as exc:
+            logger.error("diskmanager.datacenter.lookup_failed name=%s error=%s", datacenter_name, exc)
+            raise ValueError(f"Datacenter '{datacenter_name}' not found")
+    
+    def _find_datastore_for_volume(self, volume_name):
+        for datastore in self._list_datastores():
+            if self.datastore and getattr(datastore, 'name', None) == getattr(self.datastore, 'name', None):
+                continue
+            try:
+                disk = find_disk(self.content, self.storage, datastore, volume_name)
+            except Exception as exc:
+                logger.warning("diskmanager.datastore.scan_failed volume=%s datastore=%s error=%s", volume_name, getattr(datastore, 'name', datastore), exc)
+                continue
+            if disk:
+                logger.info("diskmanager.datastore.resolved volume=%s datastore=%s", volume_name, getattr(datastore, 'name', datastore))
+                return datastore, disk
+        logger.info("diskmanager.datastore.not_found volume=%s", volume_name)
+        return None, None
+
+    def _ensure_datastore_for_volume(self, volume_name, require_disk=True):
+        disk = None
+        if self.datastore:
+            try:
+                disk = find_disk(self.content, self.storage, self.datastore, volume_name)
+            except Exception as exc:
+                logger.warning("diskmanager.datastore.find_failed volume=%s datastore=%s error=%s", volume_name, getattr(self.datastore, 'name', self.datastore), exc)
+            if disk:
+                return self.datastore, disk
+
+        datastore, disk = self._find_datastore_for_volume(volume_name)
+        if datastore:
+            self.datastore = datastore
+            self.datastore_name = getattr(datastore, 'name', self.datastore_name)
+
+        if disk or (not require_disk and datastore):
+            return datastore, disk
+
+        if require_disk:
+            raise FileNotFoundError(f"Volume '{volume_name}' not found on any datastore")
+        return None, None
     def ping(self):
         logger.info("diskmanager.ping host=%s", self.hostname)
         get_obj( self.content, [vim.VirtualMachine], self.hostname)
@@ -65,29 +163,25 @@ class DiskManager():
 
     def createDisk(self, folder, name, size, fs_type=None ):
         logger.info("diskmanager.create start host=%s volume=%s size_bytes=%s folder=%s fs=%s", self.hostname, name, size, folder, fs_type)
-        disk = create_disk( self.service_instance, self.content, os.getenv('VMWARE_FOLDER', 'fcd/'), self.content.vStorageObjectManager, self.datastore, name, size ) 
+        datastore = self._require_datastore()
+        disk = create_disk( self.service_instance, self.content, os.getenv('VMWARE_FOLDER', 'fcd/'), self.storage, datastore, name, size ) 
         logger.info("diskmanager.create prepare vm=%s volume=%s", self.hostname, name)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
-        prepare_disk( vm, self.datastore, disk, fs_type )
+        prepare_disk( vm, datastore, disk, fs_type )
 
     def removeDisk(self, folder, name):
         logger.info("diskmanager.remove start host=%s volume=%s folder=%s", self.hostname, name, folder)
-        disk = find_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
-        logger.debug("diskmanager.remove found=%s host=%s volume=%s", bool(disk), self.hostname, name)
-        remove_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
-        logger.info("diskmanager.remove complete host=%s volume=%s", self.hostname, name)
+        datastore, disk = self._ensure_datastore_for_volume(name, require_disk=False)
+        logger.debug("diskmanager.remove found=%s host=%s volume=%s datastore=%s", bool(disk), self.hostname, name, getattr(datastore, 'name', datastore))
+        if not datastore:
+            logger.info("diskmanager.remove skip host=%s volume=%s reason=datastore_not_found", self.hostname, name)
+            return
+        remove_disk( self.content, self.storage, datastore, name )
+        logger.info("diskmanager.remove complete host=%s volume=%s datastore=%s", self.hostname, name, getattr(datastore, 'name', datastore))
 
     def expandDisk(self, name, new_size_bytes):
         logger.info("diskmanager.expand start host=%s volume=%s new_size_bytes=%s", self.hostname, name, new_size_bytes)
-
-        ds_name = os.getenv('VMWARE_DATASTORE')
-        if not ds_name:
-            raise ValueError("VMWARE_DATASTORE is not set")
-        datastore = get_obj(self.content, [vim.Datastore], ds_name)
-
-        disk = find_disk(self.content, self.content.vStorageObjectManager, datastore, name)
-        if disk is None:
-            raise FileNotFoundError(f"Volume '{name}' not found on datastore '{ds_name}'")
+        datastore, disk = self._ensure_datastore_for_volume(name)
 
         mib = 1024 * 1024
         current_mb = int(disk.config.capacityInMB)
@@ -105,10 +199,10 @@ class DiskManager():
             return current_bytes
 
         new_size_mb = requested_mb
-        disk_id = find_disk(self.content, self.content.vStorageObjectManager, datastore, name, raw=True)
+        disk_id = find_disk(self.content, self.storage, datastore, name, raw=True)
         logger.info("diskmanager.expand submit volume=%s current_mb=%s new_mb=%s", name, disk.config.capacityInMB, new_size_mb)
         def _current_capacity_bytes():
-            refreshed = find_disk(self.content, self.content.vStorageObjectManager, datastore, name)
+            refreshed = find_disk(self.content, self.storage, datastore, name)
             if refreshed is None:
                 return None
             return int(refreshed.config.capacityInMB) * mib
@@ -140,18 +234,28 @@ class DiskManager():
     def mountDisk(self, name, target, fs_type=None, mount_flags=None):
         logger.info("diskmanager.mount start host=%s volume=%s target=%s fs=%s mount_flags=%s", self.hostname, name, target, fs_type, mount_flags)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
-        disk = find_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
+        datastore, disk = self._ensure_datastore_for_volume(name)
         if disk is None:
-            raise FileNotFoundError(f"Volume '{name}' not found on datastore '{self.datastore.name}'")
-        unit_number = add_fcd_to_vm( vm, disk, self.datastore )
+            raise FileNotFoundError(f"Volume '{name}' not found on any datastore")
+        unit_number = add_fcd_to_vm( vm, disk, datastore )
         mount_fcd( '/dev/'+ getDeviceName(unit_number), target, fs_type=fs_type, mount_flags=mount_flags )
         logger.info("diskmanager.mount complete host=%s volume=%s target=%s device=/dev/%s", self.hostname, name, target, getDeviceName(unit_number))
 
     def umountDisk(self, name, target):
         logger.info("diskmanager.umount start host=%s volume=%s target=%s", self.hostname, name, target)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
-        disk = find_disk( self.content, self.content.vStorageObjectManager, self.datastore, name )
+        datastore, disk = self._ensure_datastore_for_volume(name)
         umount_fcd( target )
         umount_fcd( target )
-        remove_fcd_from_vm( vm, disk, self.datastore )
+        remove_fcd_from_vm( vm, disk, datastore )
         logger.info("diskmanager.umount complete host=%s volume=%s target=%s", self.hostname, name, target)
+
+
+def available_datastores_str_safe():
+    """Return available datastore names or <unknown> if listing fails."""
+    try:
+        helper = DiskManager(datastore_name=None)
+        return helper._available_datastores_str()
+    except Exception as exc:
+        logger.warning("diskmanager.datastores.safe_list_failed error=%s", exc)
+        return "<unknown>"

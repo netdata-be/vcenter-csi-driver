@@ -101,6 +101,14 @@ VMWARE_FOLDER="fcd/"
 VMWARE_DATASTORE="mystore"
 ```
 
+You can override the datastore per volume by setting the CSI parameters block:
+
+```
+parameters {
+  vmware_datastore = "mystore"
+}
+```
+
 
 # Pre-requisites
 

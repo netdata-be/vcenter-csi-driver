@@ -17,7 +17,7 @@ class VSphereDiskIdentityServicer(csi_pb2_grpc.IdentityServicer):
         logger.info('identity.get_plugin_info')
         obj = csi_pb2.GetPluginInfoResponse()
         obj.name='cloudli_vmware'
-        obj.vendor_version='1'
+        obj.vendor_version='1.0.1'
         return obj
     def GetPluginCapabilities(self, request, context):
         logger.info('identity.get_plugin_capabilities')

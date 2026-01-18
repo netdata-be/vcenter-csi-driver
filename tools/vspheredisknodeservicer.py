@@ -26,7 +26,10 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
     def NodeUnpublishVolume( self, request, context):
         logger.info("node.unpublish_volume volume_id=%s target=%s", request.volume_id, request.target_path)
         logger.debug("node.unpublish_volume.request %s", request)
-        obj = tools.diskmanager.DiskManager()
+        volume_ctx = {k.lower(): v for k, v in request.volume_context.items()}
+        datastore_name = volume_ctx.get("vmware_datastore")
+
+        obj = tools.diskmanager.DiskManager(datastore_name=datastore_name)
         obj.umountDisk( request.volume_id, request.target_path )
         return csi_pb2.NodeUnpublishVolumeResponse()
         
@@ -38,9 +41,12 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
         if request.volume_capability.WhichOneof("access_type") != "mount":
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Only mount access type is supported")
 
+        volume_ctx = {k.lower(): v for k, v in request.volume_context.items()}
+        datastore_name = volume_ctx.get("vmware_datastore")
+
         fs_type = request.volume_capability.mount.fs_type if request.volume_capability.mount.fs_type else None
         mount_flags = list(request.volume_capability.mount.mount_flags)
-        obj = tools.diskmanager.DiskManager()
+        obj = tools.diskmanager.DiskManager(datastore_name=datastore_name)
         try:
             obj.mountDisk( request.volume_id, request.target_path, fs_type=fs_type, mount_flags=mount_flags )
         except FileNotFoundError as exc:

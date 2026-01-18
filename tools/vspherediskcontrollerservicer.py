@@ -53,14 +53,11 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "starting_token must be non-negative")
 
         manager = tools.diskmanager.DiskManager()
-        datastore = manager.datastore
-        storage = manager.content.vStorageObjectManager
+        storage = manager.storage
 
-        try:
-            identifiers = storage.ListVStorageObject(datastore=datastore)
-        except Exception as exc:
-            logger.error("controller.list_volumes list_failed datastore=%s error=%s", getattr(datastore, 'name', datastore), exc)
-            context.abort(grpc.StatusCode.INTERNAL, f"Failed to list volumes: {exc}")
+        datastores = [manager.datastore] if manager.datastore else manager._list_datastores()
+        if not datastores:
+            context.abort(grpc.StatusCode.FAILED_PRECONDITION, "No datastores configured or found")
 
         def _in_configured_folder(backing_path: str) -> bool:
             if not backing_path:
@@ -70,32 +67,42 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
             return relative.startswith(folder)
 
         entries = []
-        for identifier in identifiers:
+        for datastore in datastores:
+            ds_name = getattr(datastore, 'name', datastore)
             try:
-                obj = storage.RetrieveVStorageObject(datastore=datastore, id=identifier)
+                identifiers = storage.ListVStorageObject(datastore=datastore)
             except Exception as exc:
-                logger.warning("controller.list_volumes retrieve_failed id=%s error=%s", identifier, exc)
+                logger.error("controller.list_volumes list_failed datastore=%s error=%s", ds_name, exc)
                 continue
 
-            backing_path = getattr(getattr(obj.config, "backing", None), "filePath", "")
-            if not _in_configured_folder(backing_path):
-                logger.debug("controller.list_volumes skip volume=%s reason=folder_mismatch path=%s expected_prefix=%s", getattr(obj.config, "name", identifier), backing_path, folder)
-                continue
+            for identifier in identifiers:
+                try:
+                    obj = storage.RetrieveVStorageObject(datastore=datastore, id=identifier)
+                except Exception as exc:
+                    logger.warning("controller.list_volumes retrieve_failed id=%s datastore=%s error=%s", identifier, ds_name, exc)
+                    continue
 
-            try:
-                capacity_mb = int(getattr(obj.config, "capacityInMB", 0) or 0)
-            except Exception:
-                capacity_mb = 0
-            volume_id = getattr(obj.config, "name", None)
-            if not volume_id:
-                logger.warning("controller.list_volumes skip_missing_name id=%s path=%s", identifier, backing_path)
-                continue
+                backing_path = getattr(getattr(obj.config, "backing", None), "filePath", "")
+                if not _in_configured_folder(backing_path):
+                    logger.debug("controller.list_volumes skip volume=%s reason=folder_mismatch path=%s expected_prefix=%s", getattr(obj.config, "name", identifier), backing_path, folder)
+                    continue
 
-            volume = csi_pb2.Volume(
-                capacity_bytes=capacity_mb * 1024 * 1024,
-                volume_id=volume_id,
-            )
-            entries.append(csi_pb2.ListVolumesResponse.Entry(volume=volume))
+                try:
+                    capacity_mb = int(getattr(obj.config, "capacityInMB", 0) or 0)
+                except Exception:
+                    capacity_mb = 0
+                volume_id = getattr(obj.config, "name", None)
+                if not volume_id:
+                    logger.warning("controller.list_volumes skip_missing_name id=%s path=%s", identifier, backing_path)
+                    continue
+
+                volume_context = {"vmware_datastore": ds_name} if ds_name else {}
+                volume = csi_pb2.Volume(
+                    capacity_bytes=capacity_mb * 1024 * 1024,
+                    volume_id=volume_id,
+                    volume_context=volume_context,
+                )
+                entries.append(csi_pb2.ListVolumesResponse.Entry(volume=volume))
 
         entries.sort(key=lambda entry: entry.volume.volume_id)
 
@@ -130,17 +137,37 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         logger.debug("controller.create_volume.request %s", request)
         size=request.capacity_range.limit_bytes
 
+        params = {k.lower(): v for k, v in request.parameters.items()}
+        datastore_name = params.get("vmware_datastore") or params.get("datastore")
+
         fs_type = None
         for capability in request.volume_capabilities:
             if capability.WhichOneof("access_type") == "mount" and capability.mount.fs_type:
                 fs_type = capability.mount.fs_type
                 break
         logger.info("controller.create_volume fs_type=%s", fs_type)
+
+        obj = None
+        try:
+            obj = tools.diskmanager.DiskManager(datastore_name=datastore_name)
+            if not obj.datastore:
+                available = obj._available_datastores_str()
+                context.abort(grpc.StatusCode.FAILED_PRECONDITION, f"Datastore '{datastore_name or '<unspecified>'}' not found. Available datastores: {available}")
+        except Exception as exc:
+            logger.error("controller.create_volume datastore_error name=%s error=%s", request.name, exc)
+            available = ""
+            try:
+                available = tools.diskmanager.available_datastores_str_safe()
+            except Exception:
+                available = "<unknown>"
+            context.abort(grpc.StatusCode.FAILED_PRECONDITION, f"Datastore '{datastore_name or '<unspecified>'}' not found. Available datastores: {available}")
+
         # Return a stable ID so callers can reference the volume later
-        x = csi_pb2.Volume(capacity_bytes=size, volume_id=request.name)
+        volume_context = {}
+        if obj.datastore_name:
+            volume_context["vmware_datastore"] = obj.datastore_name
+        x = csi_pb2.Volume(capacity_bytes=size, volume_id=request.name, volume_context=volume_context)
         r = csi_pb2.CreateVolumeResponse(volume=x)
-        
-        obj = tools.diskmanager.DiskManager()
         
         obj.createDisk( 'NomadStore/', request.name, size, fs_type=fs_type )
         
@@ -216,8 +243,6 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
 
         manager = tools.diskmanager.DiskManager()
         try:
-            if not os.getenv("VMWARE_DATASTORE"):
-                context.abort(grpc.StatusCode.FAILED_PRECONDITION, "VMWARE_DATASTORE is not configured")
             new_size = manager.expandDisk(request.volume_id, requested)
         except FileNotFoundError as exc:
             logger.error("controller.expand_volume not_found volume_id=%s error=%s", request.volume_id, exc)
@@ -244,14 +269,16 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         if not request.volume_capabilities:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "volume_capabilities are required")
 
+        params = {k.lower(): v for k, v in request.parameters.items()}
+        volume_ctx = {k.lower(): v for k, v in request.volume_context.items()}
+        datastore_name = volume_ctx.get("vmware_datastore") or params.get("vmware_datastore") or params.get("datastore")
+
         try:
-            manager = tools.diskmanager.DiskManager()
-            disk = tools.disks.find_disk(
-                manager.content,
-                manager.content.vStorageObjectManager,
-                manager.datastore,
-                request.volume_id,
-            )
+            manager = tools.diskmanager.DiskManager(datastore_name=datastore_name)
+            _, disk = manager._ensure_datastore_for_volume(request.volume_id)
+        except FileNotFoundError as exc:
+            logger.error("controller.validate_volume not_found volume_id=%s error=%s", request.volume_id, exc)
+            context.abort(grpc.StatusCode.NOT_FOUND, str(exc))
         except Exception as exc:
             logger.error("controller.validate_volume failed volume_id=%s error=%s", request.volume_id, exc)
             context.abort(grpc.StatusCode.INTERNAL, f"Failed to validate volume '{request.volume_id}': {exc}")

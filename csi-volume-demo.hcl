@@ -17,7 +17,12 @@ mount_options {
   mount_flags = ["noatime"]
 }
 
+parameters {
+  vmware_datastore = "mydatastore"
+}
+
 plugin_id = "vcenter-csi"
+capacity_min = "5G"
 capacity_max = "5G"
 
 secrets {

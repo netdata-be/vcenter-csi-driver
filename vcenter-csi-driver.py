@@ -16,7 +16,7 @@ import csi_pb2_grpc
 
 obj = csi_pb2.GetPluginInfoResponse
 obj.name='cloudli_vmware'
-obj.vendor_version='1'
+obj.vendor_version='1.0.1'
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),

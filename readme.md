@@ -51,7 +51,7 @@ This plugin is based on the minimal set with partially implemented create/delete
 | Controller   | Snapshots, clones, capacity reporting, GET_VOLUME, published node tracking, volume condition | Not implemented | No snapshot/clone APIs or capacity/condition reporting.                                                       |
 | Node         | NodePublishVolume / NodeUnpublishVolume                                                   | Implemented      | Attaches FCDs to the VM and mounts/unmounts at the target path.                                               |
 | Node         | NodeStageVolume / NodeUnstageVolume                                                       | Not implemented  | Single-stage publish workflow only.                                                                           |
-| Node         | NodeExpandVolume                                                                          | Implemented      | Rescans the device and grows ext4/xfs filesystems.                                                            |
+| Node         | NodeExpandVolume                                                                          | Implemented      | Rescans the device and grows ext4/xfs/btrfs filesystems.                                                      |
 | Node         | NodeGetVolumeStats / VolumeCondition                                                      | Not implemented  | Metrics or condition reporting are not provided.                                                              |
 | Node         | NodeGetInfo / NodeGetCapabilities                                                         | Implemented      | Static `node_id` and `max_volumes_per_node`; advertises EXPAND_VOLUME only.                                   |
 | Access modes | Multi-node access modes                                                                   | Partial          | `MULTI_NODE_MULTI_WRITER` is supported only when `fs_type` is `xfs`.                                          |
@@ -155,13 +155,13 @@ You should see the volume appear in vcenter when this is completed
 Volumes can be expanded online. Increase the capacity via your scheduler (Nomad/Kubernetes) and the CSI driver will:
 
 1. Grow the First Class Disk in vCenter (only increases are allowed; shrink is rejected).
-2. Trigger a SCSI rescan on the node and run the appropriate filesystem grow command (`xfs_growfs` for XFS, `resize2fs` for ext4).
+2. Trigger a SCSI rescan on the node and run the appropriate filesystem grow command (`xfs_growfs` for XFS, `resize2fs` for ext4, `btrfs filesystem resize max` for btrfs).
 3. Return the new capacity to the caller.
 
 
 ### Filesystem and mount options
 
-Provide `mount_options` in your CSI volume definition to control formatting and mount behavior. The plugin supports `fs_type` of `ext4` or `xfs` and passes `mount_flags` directly to the mount command. Example:
+Provide `mount_options` in your CSI volume definition to control formatting and mount behavior. The plugin supports `fs_type` of `ext4`, `xfs`, or `btrfs` and passes `mount_flags` directly to the mount command. Example:
 
 ```
 mount_options {
@@ -251,13 +251,13 @@ When Nomad receives a volume creation command, CSI invokes the plugin. The plugi
 3. Find if a file with the same name already exists, if it does, abort and use it
 4. Creates a new volume ( vmdk ) in vcenter
 5. The volume is then attached to the vm running the plugin ( it appears as /dev/sdX )
-6. The volume is formatted according to the requested filesystem type (default ext4; xfs supported)
+6. The volume is formatted according to the requested filesystem type (default ext4; xfs and btrfs supported)
 7. The volume is detached from the vm and is now waiting and ready.
 8. Plugin goes back to sleep
 
 All of this happens transparently when you run 'nomad volume create foo.hcl'. 
 
-Filesystem choice now follows the CSI `mount_options.fs_type` provided by the caller (ext4 or xfs). If no value is provided, the plugin falls back to `FS_TYPE` or defaults to ext4. Mount flags from `mount_options.mount_flags` are passed directly to the mount command.
+Filesystem choice now follows the CSI `mount_options.fs_type` provided by the caller (ext4, xfs, or btrfs). If no value is provided, the plugin falls back to `FS_TYPE` or defaults to ext4. Mount flags from `mount_options.mount_flags` are passed directly to the mount command.
 
 ## Publishing a volume
 
@@ -270,7 +270,7 @@ Now that you have a volume that is ready to go, Nomad has to use it. When nomad 
 6. The volume is mounted to the location CSI provides ( usually a VERY long file system path ) 
 7. Plugin goes back to sleep
 
-At this point the volume is now mounted and ready to go. When formatted as ext4 you'll see a `lost+found` folder; xfs volumes will not contain it.
+At this point the volume is now mounted and ready to go. When formatted as ext4 you'll see a `lost+found` folder; xfs volumes will not contain it; btrfs volumes may be empty.
 
 Once attached the plugin has nothing more to do, vcenter will have added the volume to the nomad client's iSCSI and so everything else is high performance access to the iSCSI.
 

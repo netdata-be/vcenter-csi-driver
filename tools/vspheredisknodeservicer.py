@@ -118,7 +118,7 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
             context.abort(grpc.StatusCode.NOT_FOUND, f"Mount point '{mount_path}' not found")
 
         device, fs_type = mount_entry
-        if fs_type not in ("ext4", "xfs"):
+        if fs_type not in ("ext4", "xfs", "btrfs"):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"Unsupported filesystem type '{fs_type}' for expansion")
 
         logger.info("node.expand_volume grow volume_id=%s device=%s fs=%s", request.volume_id, device, fs_type)

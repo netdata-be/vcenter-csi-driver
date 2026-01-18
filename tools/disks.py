@@ -26,8 +26,8 @@ def _normalize_device_path(dev):
 
 def _resolve_fs_type(fs_type):
     resolved = (fs_type or os.getenv("FS_TYPE") or "ext4").lower()
-    if resolved not in ("ext4", "xfs"):
-        raise ValueError(f"Unsupported filesystem type '{resolved}'. Only ext4 and xfs are supported.")
+    if resolved not in ("ext4", "xfs", "btrfs"):
+        raise ValueError(f"Unsupported filesystem type '{resolved}'. Only ext4, xfs, and btrfs are supported.")
     return resolved
 
 
@@ -50,8 +50,16 @@ def grow_filesystem(device: str, mount_path: str, fs_type: str, mounted: bool = 
     if resolved_fs == "xfs" and not mounted:
         logger.info("fs.grow skip device=%s fs=%s reason=not_mounted", device_path, resolved_fs)
         return applyChanges("true")
+    if resolved_fs == "btrfs" and not mounted:
+        logger.info("fs.grow skip device=%s fs=%s reason=btrfs_requires_mount", device_path, resolved_fs)
+        return applyChanges("true")
 
-    cmd = f"xfs_growfs {mount_path}" if resolved_fs == "xfs" else f"resize2fs {device_path}"
+    if resolved_fs == "xfs":
+        cmd = f"xfs_growfs {mount_path}"
+    elif resolved_fs == "btrfs":
+        cmd = f"btrfs filesystem resize max {mount_path}"
+    else:
+        cmd = f"resize2fs {device_path}"
     logger.info("fs.grow start device=%s fs=%s mounted=%s target=%s", device_path, resolved_fs, mounted, mount_path)
     return applyChanges(cmd)
 
@@ -200,6 +208,8 @@ def formatDisk(disk, fs_type=None):
             r = applyChanges('mkfs.ext4 ' + device_path)
         case 'xfs':
             r = applyChanges('mkfs.xfs ' + device_path)
+        case 'btrfs':
+            r = applyChanges('mkfs.btrfs ' + device_path)
     if r.returncode != 0:
         raise Exception("Failed to format disk :" + r.stderr.decode() )
     logger.info("disk.format complete device=%s", device_path)

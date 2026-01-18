@@ -134,8 +134,18 @@ def remove_disk( content,storage,datastore, name):
         logger.info("disk.remove submitted name=%s datastore=%s", name, ds_name)
         WaitForTask(task)
     except vim.fault.NoPermission as exc:
-        # Bubble up a clearer error to the caller so gRPC can surface it
+        # Some environments report NoPermission even if the object disappears.
+        # If the disk is already gone after the call, treat it as success.
+        if find_disk(content, storage, datastore, name, True) is None:
+            logger.warning("disk.remove permission warning but disk absent name=%s datastore=%s", name, ds_name)
+            return
         raise PermissionError(f"Permission denied deleting volume '{name}': {exc.msg or 'NoPermission'}") from exc
+    except Exception as exc:
+        # If the disk is now gone, treat as a successful, idempotent delete.
+        if find_disk(content, storage, datastore, name, True) is None:
+            logger.warning("disk.remove exception but disk absent name=%s datastore=%s error=%s", name, ds_name, exc)
+            return
+        raise
 
 def create_disk( service_instance, content, vmware_folder, storage, datastore, name, size):
 

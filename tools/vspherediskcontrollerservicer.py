@@ -78,11 +78,41 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         try:
             obj.removeDisk( 'NomadStore/', request.volume_id )
         except PermissionError as exc:
-            logger.error("controller.delete_volume permission_denied volume_id=%s error=%s", request.volume_id, exc)
-            context.abort(grpc.StatusCode.PERMISSION_DENIED, str(exc))
+            # Some environments report NoPermission even when the disk is already gone.
+            try:
+                disk_missing = tools.disks.find_disk(
+                    obj.content,
+                    obj.content.vStorageObjectManager,
+                    obj.datastore,
+                    request.volume_id,
+                    raw=True,
+                ) is None
+            except Exception:
+                disk_missing = False
+
+            if disk_missing:
+                logger.warning("controller.delete_volume permission_ignored volume_id=%s reason=disk_already_deleted", request.volume_id)
+            else:
+                logger.error("controller.delete_volume permission_denied volume_id=%s error=%s", request.volume_id, exc)
+                context.abort(grpc.StatusCode.PERMISSION_DENIED, str(exc))
         except Exception as exc:
-            logger.error("controller.delete_volume failed volume_id=%s error=%s", request.volume_id, exc)
-            context.abort(grpc.StatusCode.INTERNAL, f"Failed to delete volume '{request.volume_id}': {exc}")
+            # If the disk is gone after the error, treat as a successful, idempotent delete.
+            try:
+                disk_missing = tools.disks.find_disk(
+                    obj.content,
+                    obj.content.vStorageObjectManager,
+                    obj.datastore,
+                    request.volume_id,
+                    raw=True,
+                ) is None
+            except Exception:
+                disk_missing = False
+
+            if disk_missing:
+                logger.warning("controller.delete_volume ignored_error volume_id=%s reason=disk_already_deleted error=%s", request.volume_id, exc)
+            else:
+                logger.error("controller.delete_volume failed volume_id=%s error=%s", request.volume_id, exc)
+                context.abort(grpc.StatusCode.INTERNAL, f"Failed to delete volume '{request.volume_id}': {exc}")
 
         return r
 

@@ -29,7 +29,14 @@ if __name__ == '__main__':
     endpoint = os.environ.get('CSI_ENDPOINT','unix:csi.sock' )
     node_enabled = os.getenv("CSI_NODE", "1")
     controller_enabled = os.getenv("CSI_CONTROLLER", "1")
-    logger.info("server.start endpoint=%s node_enabled=%s controller_enabled=%s", endpoint, node_enabled, controller_enabled)
+    logger.info(
+        "server.config vmware_cluster=%s default_datastore=%s datacenter=%s disk_provisioning_type=%s",
+        os.getenv("VMWARE_CLUSTER", "<unset>"),
+        os.getenv("VMWARE_DATASTORE", "<unset>"),
+        os.getenv("VMWARE_DATACENTER", "<unset>"),
+        os.getenv("PROVISIONING_TYPE", "eagerZeroedThick"),
+    )
+    logger.info("server.start endpoint=%s node_enabled=%s controller_enabled=%s version=%s", endpoint, node_enabled, controller_enabled, VERSION)
 
     monolith = grpc.server(futures.ThreadPoolExecutor(max_workers=1))
 

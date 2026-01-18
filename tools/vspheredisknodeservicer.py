@@ -12,6 +12,13 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+def _lower_volume_context(request):
+    """Return lower-cased volume_context dict, tolerating missing field."""
+    raw_ctx = getattr(request, "volume_context", None) or {}
+    if hasattr(raw_ctx, "items"):
+        return {k.lower(): v for k, v in raw_ctx.items()}
+    return {}
+
 class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
     """Provides methods that implement functionality of route guide server."""
     def NodeGetInfo( self, request, context ):
@@ -26,7 +33,7 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
     def NodeUnpublishVolume( self, request, context):
         logger.info("node.unpublish_volume volume_id=%s target=%s", request.volume_id, request.target_path)
         logger.debug("node.unpublish_volume.request %s", request)
-        volume_ctx = {k.lower(): v for k, v in request.volume_context.items()}
+        volume_ctx = _lower_volume_context(request)
         datastore_name = volume_ctx.get("vmware_datastore")
 
         obj = tools.diskmanager.DiskManager(datastore_name=datastore_name)
@@ -41,14 +48,25 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
         if request.volume_capability.WhichOneof("access_type") != "mount":
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Only mount access type is supported")
 
-        volume_ctx = {k.lower(): v for k, v in request.volume_context.items()}
+        volume_ctx = _lower_volume_context(request)
         datastore_name = volume_ctx.get("vmware_datastore")
 
-        fs_type = request.volume_capability.mount.fs_type if request.volume_capability.mount.fs_type else None
+        fs_input = request.volume_capability.mount.fs_type if request.volume_capability.mount.fs_type else None
+        try:
+            resolved_fs = tools.disks._resolve_fs_type(fs_input)
+        except ValueError as exc:
+            logger.error("node.publish_volume invalid_fs volume_id=%s error=%s", request.volume_id, exc)
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+
+        multi_writer = request.volume_capability.access_mode.mode == csi_pb2.VolumeCapability.AccessMode.MULTI_NODE_MULTI_WRITER
+        if multi_writer and resolved_fs != "xfs":
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "MULTI_NODE_MULTI_WRITER requires fs_type=xfs")
+
+        fs_type = fs_input or resolved_fs
         mount_flags = list(request.volume_capability.mount.mount_flags)
         obj = tools.diskmanager.DiskManager(datastore_name=datastore_name)
         try:
-            obj.mountDisk( request.volume_id, request.target_path, fs_type=fs_type, mount_flags=mount_flags )
+            obj.mountDisk( request.volume_id, request.target_path, fs_type=fs_type, mount_flags=mount_flags, multi_writer=multi_writer )
         except FileNotFoundError as exc:
             logger.error("node.publish_volume not_found volume_id=%s error=%s", request.volume_id, exc)
             context.abort(grpc.StatusCode.NOT_FOUND, str(exc))

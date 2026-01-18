@@ -18,7 +18,8 @@ mount_options {
 }
 
 parameters {
-  vmware_datastore = "mydatastore"
+  vmware_datastore  = "mydatastore"
+  provisioning_type = "eagerZeroedThick"
 }
 
 plugin_id = "vcenter-csi"

@@ -142,11 +142,21 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         provisioning_type = params.get("provisioning_type") or os.getenv("PROVISIONING_TYPE", "eagerZeroedThick")
 
         fs_type = None
+        multi_writer = False
         for capability in request.volume_capabilities:
-            if capability.WhichOneof("access_type") == "mount" and capability.mount.fs_type:
-                fs_type = capability.mount.fs_type
-                break
-        logger.info("controller.create_volume fs_type=%s", fs_type)
+            if capability.WhichOneof("access_type") != "mount":
+                continue
+            fs_candidate = capability.mount.fs_type
+            resolved_fs = tools.disks._resolve_fs_type(fs_candidate)
+            if capability.access_mode.mode == csi_pb2.VolumeCapability.AccessMode.MULTI_NODE_MULTI_WRITER:
+                multi_writer = True
+                if resolved_fs != "xfs":
+                    context.abort(grpc.StatusCode.INVALID_ARGUMENT, "MULTI_NODE_MULTI_WRITER requires fs_type=xfs")
+            if fs_type is None and fs_candidate:
+                fs_type = fs_candidate
+        if multi_writer and provisioning_type.lower() != "eagerzeroedthick":
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "MULTI_NODE_MULTI_WRITER requires provisioning_type=eagerZeroedThick")
+        logger.info("controller.create_volume fs_type=%s provisioning_type=%s multi_writer=%s", fs_type, provisioning_type, multi_writer)
 
         obj = None
         try:
@@ -292,6 +302,7 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
             csi_pb2.VolumeCapability.AccessMode.SINGLE_NODE_WRITER,
             csi_pb2.VolumeCapability.AccessMode.SINGLE_NODE_SINGLE_WRITER,
             csi_pb2.VolumeCapability.AccessMode.SINGLE_NODE_MULTI_WRITER,
+            csi_pb2.VolumeCapability.AccessMode.MULTI_NODE_MULTI_WRITER,
         }
 
         errors = []
@@ -301,10 +312,15 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
                 errors.append("only mount access_type is supported")
                 continue
 
+            fs_candidate = capability.mount.fs_type
             try:
-                tools.disks._resolve_fs_type(capability.mount.fs_type)
+                resolved_fs = tools.disks._resolve_fs_type(fs_candidate)
             except ValueError as exc:
                 errors.append(str(exc))
+                continue
+
+            if capability.access_mode.mode == csi_pb2.VolumeCapability.AccessMode.MULTI_NODE_MULTI_WRITER and resolved_fs != "xfs":
+                errors.append("MULTI_NODE_MULTI_WRITER requires fs_type=xfs")
 
             if capability.access_mode.mode not in supported_access_modes:
                 try:

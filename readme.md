@@ -54,7 +54,7 @@ This plugin is based on the minimal set with partially implemented create/delete
 | Node         | NodeExpandVolume                                                                          | Implemented      | Rescans the device and grows ext4/xfs filesystems.                                                            |
 | Node         | NodeGetVolumeStats / VolumeCondition                                                      | Not implemented  | Metrics or condition reporting are not provided.                                                              |
 | Node         | NodeGetInfo / NodeGetCapabilities                                                         | Implemented      | Static `node_id` and `max_volumes_per_node`; advertises EXPAND_VOLUME only.                                   |
-| Access modes | Multi-node access modes                                                                   | Not implemented  | `ValidateVolumeCapabilities` restricts to single-node writer variants.                                        |
+| Access modes | Multi-node access modes                                                                   | Partial          | `MULTI_NODE_MULTI_WRITER` is supported only when `fs_type` is `xfs`.                                          |
 | Topology     | Volume accessibility constraints                                                          | Not implemented  | No topology keys returned by identity or volume creation.                                                     |
 
 
@@ -112,6 +112,8 @@ parameters {
 
 `provisioning_type` defaults to the `PROVISIONING_TYPE` environment variable (`eagerZeroedThick` by default) and can be overridden per volume via the parameters block.
 
+Supported `provisioning_type` values (VMware): `eagerZeroedThick` (required for multi-writer), `thick` (lazy zeroed), `thin`.
+
 
 # Pre-requisites
 
@@ -167,6 +169,8 @@ mount_options {
   mount_flags = ["noatime"]
 }
 ```
+
+Multi-node: `MULTI_NODE_MULTI_WRITER` is supported only when the filesystem is `xfs`. Use `fs_type = "xfs"` on any multi-writer volume.
 
 ## Use your storage
 

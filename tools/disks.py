@@ -209,7 +209,7 @@ def getDeviceName( diskUnit ):
 
     return deviceName
 
-def add_fcd_to_vm(vm, vdisk, datastore):
+def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False):
     """
     Add already existing first class disk to vm
     """
@@ -249,6 +249,13 @@ def add_fcd_to_vm(vm, vdisk, datastore):
         disk_spec.device.backing.diskMode = 'persistent'
         disk_spec.device.backing.fileName = vdisk.config.backing.filePath
         disk_spec.device.backing.thinProvisioned = True
+        if multi_writer:
+            # Enable multi-writer for shared disks (required for MULTI_NODE_MULTI_WRITER)
+            sharing = getattr(getattr(vim.vm.device, "VirtualDiskOption", None), "Sharing", None)
+            sharing_value = getattr(sharing, "sharingMultiWriter", None) if sharing else None
+            disk_spec.device.backing.sharing = sharing_value or "sharingMultiWriter"
+            disk_spec.device.backing.diskMode = "independent_persistent"
+            disk_spec.device.backing.thinProvisioned = False
         disk_spec.device.unitNumber = unit_number
         disk_spec.device.controllerKey = controller.key
 

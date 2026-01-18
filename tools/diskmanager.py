@@ -232,13 +232,13 @@ class DiskManager():
         logger.info("diskmanager.expand complete volume=%s new_bytes=%s", name, final_bytes)
         return final_bytes
 
-    def mountDisk(self, name, target, fs_type=None, mount_flags=None):
+    def mountDisk(self, name, target, fs_type=None, mount_flags=None, multi_writer=False):
         logger.info("diskmanager.mount start host=%s volume=%s target=%s fs=%s mount_flags=%s", self.hostname, name, target, fs_type, mount_flags)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         datastore, disk = self._ensure_datastore_for_volume(name)
         if disk is None:
             raise FileNotFoundError(f"Volume '{name}' not found on any datastore")
-        unit_number = add_fcd_to_vm( vm, disk, datastore )
+        unit_number = add_fcd_to_vm( vm, disk, datastore, multi_writer=multi_writer )
         mount_fcd( '/dev/'+ getDeviceName(unit_number), target, fs_type=fs_type, mount_flags=mount_flags )
         logger.info("diskmanager.mount complete host=%s volume=%s target=%s device=/dev/%s", self.hostname, name, target, getDeviceName(unit_number))
 

@@ -118,6 +118,16 @@ Note that any volume you add must end with the index number. eg, the volume volu
 
 You should see the volume appear in vcenter when this is completed
 
+### Expand a volume
+
+Volumes can be expanded online. Increase the capacity via your scheduler (Nomad/Kubernetes) and the CSI driver will:
+
+1. Grow the First Class Disk in vCenter (only increases are allowed; shrink is rejected).
+2. Trigger a SCSI rescan on the node and run the appropriate filesystem grow command (`xfs_growfs` for XFS, `resize2fs` for ext4).
+3. Return the new capacity to the caller.
+
+Ensure `VMWARE_DATASTORE`, `VMWARE_HOST`, and credentials are set, and that the node has the filesystem utilities installed. Set `PRODUCTION="YES!"` to allow the grow commands to run; otherwise they will be skipped.
+
 ### Filesystem and mount options
 
 Provide `mount_options` in your CSI volume definition to control formatting and mount behavior. The plugin supports `fs_type` of `ext4` or `xfs` and passes `mount_flags` directly to the mount command. Example:

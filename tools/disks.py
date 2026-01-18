@@ -43,6 +43,18 @@ def get_filesystem_type(dev: str):
 def has_filesystem(dev: str) -> bool:
     return get_filesystem_type(dev) is not None
 
+def grow_filesystem(device: str, mount_path: str, fs_type: str, mounted: bool = True):
+    """Grow the filesystem on the given device. If mounted=False and fs_type is xfs, skip gracefully."""
+    device_path = _normalize_device_path(device)
+    resolved_fs = _resolve_fs_type(fs_type)
+    if resolved_fs == "xfs" and not mounted:
+        logger.info("fs.grow skip device=%s fs=%s reason=not_mounted", device_path, resolved_fs)
+        return applyChanges("true")
+
+    cmd = f"xfs_growfs {mount_path}" if resolved_fs == "xfs" else f"resize2fs {device_path}"
+    logger.info("fs.grow start device=%s fs=%s mounted=%s target=%s", device_path, resolved_fs, mounted, mount_path)
+    return applyChanges(cmd)
+
 def applyChanges( changes ):
     logger.info("command.start cmd=%s", changes)
     
@@ -312,6 +324,10 @@ def mount_fcd( disk, target, fs_type=None, mount_flags=None ):
 
     if result.returncode != 0:
          raise Exception( result.stderr.decode() );
+
+    result = grow_filesystem(device_path, target, resolved_fs, mounted=True)
+    if result.returncode != 0:
+        raise Exception(f"Failed to prepare filesystem on {device_path}: {result.stderr.decode()}")
 
 
 def remove_fcd_from_vm(vm, vdisk, datastore):

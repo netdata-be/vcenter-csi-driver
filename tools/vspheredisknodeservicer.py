@@ -112,14 +112,12 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
         else:
             logger.warning("node.expand_volume rescan_skip unrecognized_device volume_id=%s device=%s", request.volume_id, device)
 
-        if fs_type == "xfs":
-            result = tools.disks.applyChanges(f"xfs_growfs {mount_path}")
-        else:
-            result = tools.disks.applyChanges(f"resize2fs {device}")
+        result = tools.disks.grow_filesystem(device, mount_path, fs_type, mounted=True)
 
         if result.returncode != 0:
-            logger.error("node.expand_volume failed volume_id=%s device=%s fs=%s stderr=%s", request.volume_id, device, fs_type, result.stderr.decode())
-            context.abort(grpc.StatusCode.INTERNAL, f"Failed to expand filesystem: {result.stderr.decode().strip()}")
+            stderr = result.stderr.decode() if result.stderr else ""
+            logger.error("node.expand_volume failed volume_id=%s device=%s fs=%s stderr=%s", request.volume_id, device, fs_type, stderr)
+            context.abort(grpc.StatusCode.INTERNAL, f"Failed to expand filesystem: {stderr.strip()}")
 
         stat = os.statvfs(mount_path)
         capacity_bytes = stat.f_frsize * stat.f_blocks

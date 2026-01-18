@@ -18,25 +18,15 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
     def ControllerGetCapabilities( self,request,context):
         logger.info("controller.get_capabilities")
 
-        tmp=csi_pb2.ControllerGetCapabilitiesResponse()
+        response = csi_pb2.ControllerGetCapabilitiesResponse()
 
-        tmp3 = csi_pb2.ControllerServiceCapability.RPC(type=1)
-        tmp2 = csi_pb2.ControllerServiceCapability(rpc=tmp3)
-        tmp.capabilities.append(tmp2)
+        # Only advertise capabilities that are actually implemented; publish/unpublish is node-only.
+        for cap_type in (1, 3, 9):
+            capability_rpc = csi_pb2.ControllerServiceCapability.RPC(type=cap_type)
+            capability = csi_pb2.ControllerServiceCapability(rpc=capability_rpc)
+            response.capabilities.append(capability)
 
-        tmp3 = csi_pb2.ControllerServiceCapability.RPC(type=2)
-        tmp2 = csi_pb2.ControllerServiceCapability(rpc=tmp3)
-        tmp.capabilities.append(tmp2)
-
-        tmp3 = csi_pb2.ControllerServiceCapability.RPC(type=3)
-        tmp2 = csi_pb2.ControllerServiceCapability(rpc=tmp3)
-        tmp.capabilities.append(tmp2)
-
-        tmp3 = csi_pb2.ControllerServiceCapability.RPC(type=9)
-        tmp2 = csi_pb2.ControllerServiceCapability(rpc=tmp3)
-        tmp.capabilities.append(tmp2)
-
-        return tmp
+        return response
     def ListVolumes(self,request,context):
         logger.info('controller.list_volumes max_entries=%s starting_token=%s', request.max_entries, request.starting_token)
         folder = os.getenv('VMWARE_FOLDER', 'fcd/').strip()
@@ -124,13 +114,13 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         return response
 
     def ControllerPublishVolume(self,request,context):
-        tmp = csi_pb2.ControllerPublishVolumeResponse() 
-        return tmp
+        response = csi_pb2.ControllerPublishVolumeResponse()
+        return response
 
         
     def ControllerUnpublishVolume(self,request,context):
-        tmp = csi_pb2.ControllerUnpublishVolumeResponse() 
-        return tmp
+        response = csi_pb2.ControllerUnpublishVolumeResponse()
+        return response
 
     def CreateVolume(self, request, context):
         logger.info("controller.create_volume name=%s capacity_bytes=%s", request.name, request.capacity_range.limit_bytes)

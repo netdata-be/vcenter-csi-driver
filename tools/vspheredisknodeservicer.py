@@ -23,13 +23,12 @@ def _lower_volume_context(request):
 class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
     """Provides methods that implement functionality of route guide server."""
     def NodeGetInfo( self, request, context ):
-        tmp = csi_pb2.NodeGetInfoResponse()
-        tmp.node_id = os.getenv('VMWARE_HOSTNAME', socket.gethostname())
-        logger.info("node.get_info node_id=%s", tmp.node_id)
-        tmp.max_volumes_per_node = 15
+        response = csi_pb2.NodeGetInfoResponse()
+        response.node_id = os.getenv('VMWARE_HOSTNAME', socket.gethostname())
+        logger.info("node.get_info node_id=%s", response.node_id)
+        response.max_volumes_per_node = 15
 
-        #eprint(tmp)
-        return tmp
+        return response
 
     def NodeUnpublishVolume( self, request, context):
         logger.info("node.unpublish_volume volume_id=%s target=%s", request.volume_id, request.target_path)
@@ -85,13 +84,13 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
 
         logger.info("node.get_capabilities")
 
-        tmp = csi_pb2.NodeGetCapabilitiesResponse()
+        response = csi_pb2.NodeGetCapabilitiesResponse()
 
-        tmp3 = csi_pb2.NodeServiceCapability.RPC(type=3)
-        tmp2 = csi_pb2.NodeServiceCapability(rpc=tmp3)
-        tmp.capabilities.append(tmp2)
+        capability_rpc = csi_pb2.NodeServiceCapability.RPC(type=3)
+        capability = csi_pb2.NodeServiceCapability(rpc=capability_rpc)
+        response.capabilities.append(capability)
 
-        return tmp
+        return response
 
     def NodeExpandVolume(self, request, context):
         logger.info("node.expand_volume volume_id=%s volume_path=%s staging_path=%s", request.volume_id, request.volume_path, request.staging_target_path)

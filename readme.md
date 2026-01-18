@@ -172,6 +172,16 @@ mount_options {
 
 Multi-node: `MULTI_NODE_MULTI_WRITER` is supported only when the filesystem is `xfs`. Use `fs_type = "xfs"` on any multi-writer volume.
 
+## Register an existing volume
+
+To register an existing vSphere volume, write a volume spec similar to `csi-volume-demo.hcl` and register it with:
+
+```
+nomad volume register csi-volume-demo.hcl
+```
+
+The plugin will search through all datastores available on the VMware node to locate the volume.
+
 ## Use your storage
 
 1. Setup your variables in csi-nomad-demo.hcl
@@ -341,5 +351,4 @@ If you run into any issues, please open an issue and include whatever informatio
 This plugin has been tested with Nomad 1.4.3 and vcenter v.7. Testing is still ongoing.
 
 # Upcoming Features / BugFixes
-* Add notes to readme about adding an existing volume
 * Add full disk encryption

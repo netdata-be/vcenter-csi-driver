@@ -105,7 +105,8 @@ def get_obj(content, vim_type, name, folder=None, recurse=True):
     """
     obj = search_for_obj(content, vim_type, name, folder, recurse)
     if not obj:
-        raise RuntimeError("Managed Object " + name + " not found.")
+        type_names = [t.__name__ if hasattr(t, "__name__") else str(t) for t in vim_type]
+        raise RuntimeError(f"Managed object '{name}' of type(s) {type_names} not found.")
     return obj
 
 def find_disk( content, storage, datastore, name, raw = False):

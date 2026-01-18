@@ -38,7 +38,7 @@ def applyChanges( changes ):
 
 class DiskManager():
 
-    def __init__(self, datastore_name=None):
+    def __init__(self, datastore_name=None, provisioning_type=None):
         self.hostname = os.getenv('VMWARE_HOSTNAME', socket.gethostname() )
         logger.info("diskmanager.init connect host=%s", os.getenv('VMWARE_HOST'))
         self.service_instance = SmartConnect( host=os.getenv('VMWARE_HOST'),
@@ -65,6 +65,7 @@ class DiskManager():
         self.storage = self.content.vStorageObjectManager
         self.datastore_name = datastore_name or os.getenv('VMWARE_DATASTORE')
         self.datastore = None
+        self.provisioning_type = provisioning_type or os.getenv("PROVISIONING_TYPE", "eagerZeroedThick")
         if self.datastore_name:
             self.datastore = self._get_datastore(self.datastore_name)
             logger.info("diskmanager.init datastore name=%s", getattr(self.datastore, 'name', self.datastore_name))
@@ -119,7 +120,7 @@ class DiskManager():
         except Exception as exc:
             logger.error("diskmanager.datacenter.lookup_failed name=%s error=%s", datacenter_name, exc)
             raise ValueError(f"Datacenter '{datacenter_name}' not found")
-    
+
     def _find_datastore_for_volume(self, volume_name):
         for datastore in self._list_datastores():
             if self.datastore and getattr(datastore, 'name', None) == getattr(self.datastore, 'name', None):
@@ -164,7 +165,7 @@ class DiskManager():
     def createDisk(self, folder, name, size, fs_type=None ):
         logger.info("diskmanager.create start host=%s volume=%s size_bytes=%s folder=%s fs=%s", self.hostname, name, size, folder, fs_type)
         datastore = self._require_datastore()
-        disk = create_disk( self.service_instance, self.content, os.getenv('VMWARE_FOLDER', 'fcd/'), self.storage, datastore, name, size ) 
+        disk = create_disk( self.service_instance, self.content, os.getenv('VMWARE_FOLDER', 'fcd/'), self.storage, datastore, name, size, provisioning_type=self.provisioning_type )
         logger.info("diskmanager.create prepare vm=%s volume=%s", self.hostname, name)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         prepare_disk( vm, datastore, disk, fs_type )

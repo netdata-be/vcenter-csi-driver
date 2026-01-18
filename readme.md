@@ -106,8 +106,11 @@ You can override the datastore per volume by setting the CSI parameters block:
 ```
 parameters {
   vmware_datastore = "mystore"
+  provisioning_type = "eagerZeroedThick"
 }
 ```
+
+`provisioning_type` defaults to the `PROVISIONING_TYPE` environment variable (`eagerZeroedThick` by default) and can be overridden per volume via the parameters block.
 
 
 # Pre-requisites

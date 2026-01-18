@@ -139,6 +139,7 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
 
         params = {k.lower(): v for k, v in request.parameters.items()}
         datastore_name = params.get("vmware_datastore") or params.get("datastore")
+        provisioning_type = params.get("provisioning_type") or os.getenv("PROVISIONING_TYPE", "eagerZeroedThick")
 
         fs_type = None
         for capability in request.volume_capabilities:
@@ -149,7 +150,7 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
 
         obj = None
         try:
-            obj = tools.diskmanager.DiskManager(datastore_name=datastore_name)
+            obj = tools.diskmanager.DiskManager(datastore_name=datastore_name, provisioning_type=provisioning_type)
             if not obj.datastore:
                 available = obj._available_datastores_str()
                 context.abort(grpc.StatusCode.FAILED_PRECONDITION, f"Datastore '{datastore_name or '<unspecified>'}' not found. Available datastores: {available}")

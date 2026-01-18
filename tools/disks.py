@@ -159,7 +159,7 @@ def remove_disk( content,storage,datastore, name):
             return
         raise
 
-def create_disk( service_instance, content, vmware_folder, storage, datastore, name, size):
+def create_disk( service_instance, content, vmware_folder, storage, datastore, name, size, provisioning_type="eagerZeroedThick"):
 
     disk = find_disk(content,storage,datastore,name)
     
@@ -172,10 +172,10 @@ def create_disk( service_instance, content, vmware_folder, storage, datastore, n
     spec.name = str(name)
     spec.capacityInMB = int(math.ceil(size / 1024 / 1024))
     ds_name = getattr(datastore, 'name', datastore)
-    logger.info("disk.create start name=%s sizeMB=%s datastore=%s folder=%s", name, spec.capacityInMB, ds_name, vmware_folder)
+    logger.info("disk.create start name=%s sizeMB=%s datastore=%s folder=%s provisioning_type=%s", name, spec.capacityInMB, ds_name, vmware_folder, provisioning_type)
     spec.metadata.append( vim.KeyValue(key="isnomad",value="yes") )
     spec.backingSpec = vim.vslm.CreateSpec.DiskFileBackingSpec()
-    spec.backingSpec.provisioningType = os.getenv("PROVISIONING_TYPE", "eagerZeroedThick")
+    spec.backingSpec.provisioningType = provisioning_type
     spec.backingSpec.datastore = datastore
     
     logger.debug("Disk specification: %s", spec)

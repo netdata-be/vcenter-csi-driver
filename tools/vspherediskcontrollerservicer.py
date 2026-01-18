@@ -28,15 +28,93 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         tmp2 = csi_pb2.ControllerServiceCapability(rpc=tmp3)
         tmp.capabilities.append(tmp2)
 
+        tmp3 = csi_pb2.ControllerServiceCapability.RPC(type=3)
+        tmp2 = csi_pb2.ControllerServiceCapability(rpc=tmp3)
+        tmp.capabilities.append(tmp2)
+
         tmp3 = csi_pb2.ControllerServiceCapability.RPC(type=9)
         tmp2 = csi_pb2.ControllerServiceCapability(rpc=tmp3)
         tmp.capabilities.append(tmp2)
 
         return tmp
     def ListVolumes(self,request,context):
-        logger.info('controller.list_volumes')
-        tmp = csi_pb2.ListVolumesResponse()
-        return tmp
+        logger.info('controller.list_volumes max_entries=%s starting_token=%s', request.max_entries, request.starting_token)
+        folder = os.getenv('VMWARE_FOLDER', 'fcd/').strip()
+        if folder and not folder.endswith('/'):
+            folder = f"{folder}/"
+
+        offset = 0
+        if request.starting_token:
+            try:
+                offset = int(request.starting_token)
+            except ValueError:
+                context.abort(grpc.StatusCode.INVALID_ARGUMENT, "starting_token must be an integer offset")
+        if offset < 0:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "starting_token must be non-negative")
+
+        manager = tools.diskmanager.DiskManager()
+        datastore = manager.datastore
+        storage = manager.content.vStorageObjectManager
+
+        try:
+            identifiers = storage.ListVStorageObject(datastore=datastore)
+        except Exception as exc:
+            logger.error("controller.list_volumes list_failed datastore=%s error=%s", getattr(datastore, 'name', datastore), exc)
+            context.abort(grpc.StatusCode.INTERNAL, f"Failed to list volumes: {exc}")
+
+        def _in_configured_folder(backing_path: str) -> bool:
+            if not backing_path:
+                return False
+            # backing paths look like "[datastore] folder/name.vmdk"
+            relative = backing_path.split("]", 1)[-1].strip() if "]" in backing_path else backing_path
+            return relative.startswith(folder)
+
+        entries = []
+        for identifier in identifiers:
+            try:
+                obj = storage.RetrieveVStorageObject(datastore=datastore, id=identifier)
+            except Exception as exc:
+                logger.warning("controller.list_volumes retrieve_failed id=%s error=%s", identifier, exc)
+                continue
+
+            backing_path = getattr(getattr(obj.config, "backing", None), "filePath", "")
+            if not _in_configured_folder(backing_path):
+                logger.debug("controller.list_volumes skip volume=%s reason=folder_mismatch path=%s expected_prefix=%s", getattr(obj.config, "name", identifier), backing_path, folder)
+                continue
+
+            try:
+                capacity_mb = int(getattr(obj.config, "capacityInMB", 0) or 0)
+            except Exception:
+                capacity_mb = 0
+            volume_id = getattr(obj.config, "name", None)
+            if not volume_id:
+                logger.warning("controller.list_volumes skip_missing_name id=%s path=%s", identifier, backing_path)
+                continue
+
+            volume = csi_pb2.Volume(
+                capacity_bytes=capacity_mb * 1024 * 1024,
+                volume_id=volume_id,
+            )
+            entries.append(csi_pb2.ListVolumesResponse.Entry(volume=volume))
+
+        entries.sort(key=lambda entry: entry.volume.volume_id)
+
+        if offset > len(entries):
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "starting_token is past the end of the volume list")
+
+        max_entries = int(request.max_entries)
+        end = len(entries)
+        next_token = ""
+        if max_entries > 0 and (offset + max_entries) < len(entries):
+            end = offset + max_entries
+            next_token = str(end)
+
+        response = csi_pb2.ListVolumesResponse(
+            entries=entries[offset:end],
+            next_token=next_token,
+        )
+        logger.info("controller.list_volumes complete returned=%s next_token=%s", len(response.entries), response.next_token)
+        return response
 
     def ControllerPublishVolume(self,request,context):
         tmp = csi_pb2.ControllerPublishVolumeResponse() 

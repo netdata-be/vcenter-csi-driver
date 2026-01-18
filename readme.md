@@ -38,6 +38,25 @@ calls.
 This plugin is based on the minimal set with partially implemented create/delete volumes.
 
 
+# CSI Feature Coverage
+
+| Area         | CSI feature                                                                               | Status           | Notes                                                                                                         |
+|--------------|-------------------------------------------------------------------------------------------|------------------|---------------------------------------------------------------------------------------------------------------|
+| Identity     | GetPluginInfo / GetPluginCapabilities / Probe                                             | Implemented      | Advertises the controller service; no topology keys or plugin-level volume-expansion capability.             |
+| Controller   | CreateVolume / DeleteVolume                                                               | Implemented      | Provisions and formats vSphere FCDs through `DiskManager`.                                                    |
+| Controller   | ControllerPublishVolume / ControllerUnpublishVolume                                       | Partial          | RPCs exist but are no-ops; workflow relies on Node publish/unpublish instead.                                 |
+| Controller   | ValidateVolumeCapabilities                                                                | Implemented      | Mount volumes only; accepts single-node writer modes.                                                         |
+| Controller   | ListVolumes                                                                               | Implemented      | Returns FCDs under `VMWARE_FOLDER`; no published node info reported.                                          |
+| Controller   | ControllerExpandVolume                                                                    | Implemented      | Online expansion supported; reports `node_expansion_required=true`.                                           |
+| Controller   | Snapshots, clones, capacity reporting, GET_VOLUME, published node tracking, volume condition | Not implemented | No snapshot/clone APIs or capacity/condition reporting.                                                       |
+| Node         | NodePublishVolume / NodeUnpublishVolume                                                   | Implemented      | Attaches FCDs to the VM and mounts/unmounts at the target path.                                               |
+| Node         | NodeStageVolume / NodeUnstageVolume                                                       | Not implemented  | Single-stage publish workflow only.                                                                           |
+| Node         | NodeExpandVolume                                                                          | Implemented      | Rescans the device and grows ext4/xfs filesystems.                                                            |
+| Node         | NodeGetVolumeStats / VolumeCondition                                                      | Not implemented  | Metrics or condition reporting are not provided.                                                              |
+| Node         | NodeGetInfo / NodeGetCapabilities                                                         | Implemented      | Static `node_id` and `max_volumes_per_node`; advertises EXPAND_VOLUME only.                                   |
+| Access modes | Multi-node access modes                                                                   | Not implemented  | `ValidateVolumeCapabilities` restricts to single-node writer variants.                                        |
+| Topology     | Volume accessibility constraints                                                          | Not implemented  | No topology keys returned by identity or volume creation.                                                     |
+
 
 # Environment variables
 
@@ -126,7 +145,6 @@ Volumes can be expanded online. Increase the capacity via your scheduler (Nomad/
 2. Trigger a SCSI rescan on the node and run the appropriate filesystem grow command (`xfs_growfs` for XFS, `resize2fs` for ext4).
 3. Return the new capacity to the caller.
 
-Ensure `VMWARE_DATASTORE`, `VMWARE_HOST`, and credentials are set, and that the node has the filesystem utilities installed. Set `PRODUCTION="YES!"` to allow the grow commands to run; otherwise they will be skipped.
 
 ### Filesystem and mount options
 
@@ -308,6 +326,5 @@ If you run into any issues, please open an issue and include whatever informatio
 This plugin has been tested with Nomad 1.4.3 and vcenter v.7. Testing is still ongoing.
 
 # Upcoming Features / BugFixes
-* Volume creation filenames is garbage ( fcd/hash.vmdk )
 * Add notes to readme about adding an existing volume
 * Add full disk encryption

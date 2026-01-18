@@ -23,13 +23,13 @@ class VSphereDiskIdentityServicer(csi_pb2_grpc.IdentityServicer):
     def GetPluginCapabilities(self, request, context):
         logger.info('identity.get_plugin_capabilities')
 
-        tmp = csi_pb2.GetPluginCapabilitiesResponse()
-        tmp3=csi_pb2.PluginCapability.Service(type=1)
-        tmp2=csi_pb2.PluginCapability(service=tmp3)
-        tmp.capabilities.append(tmp2)
-        return tmp
+        response = csi_pb2.GetPluginCapabilitiesResponse()
+        controller_service = csi_pb2.PluginCapability.Service(type=1)
+        capability = csi_pb2.PluginCapability(service=controller_service)
+        response.capabilities.append(capability)
+        return response
     def Probe(self,request,context):
-        logger.info('identity.probe')
+        logger.debug('identity.probe')
         obj = tools.diskmanager.DiskManager()
         obj.ping()
         return csi_pb2.ProbeResponse()

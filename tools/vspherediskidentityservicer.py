@@ -4,6 +4,7 @@ import csi_pb2
 import csi_pb2_grpc
 import logging
 import os
+from tools.version import VERSION
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -17,7 +18,7 @@ class VSphereDiskIdentityServicer(csi_pb2_grpc.IdentityServicer):
         logger.info('identity.get_plugin_info')
         obj = csi_pb2.GetPluginInfoResponse()
         obj.name='cloudli_vmware'
-        obj.vendor_version='1.0.1'
+        obj.vendor_version=VERSION
         return obj
     def GetPluginCapabilities(self, request, context):
         logger.info('identity.get_plugin_capabilities')

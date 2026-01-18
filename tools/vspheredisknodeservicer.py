@@ -5,6 +5,7 @@ import csi_pb2_grpc
 import grpc
 import logging
 import os
+import socket
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -23,7 +24,7 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
     """Provides methods that implement functionality of route guide server."""
     def NodeGetInfo( self, request, context ):
         tmp = csi_pb2.NodeGetInfoResponse()
-        tmp.node_id = 'potatoez'
+        tmp.node_id = os.getenv('VMWARE_HOSTNAME', socket.gethostname())
         logger.info("node.get_info node_id=%s", tmp.node_id)
         tmp.max_volumes_per_node = 15
 
@@ -37,7 +38,10 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
         datastore_name = volume_ctx.get("vmware_datastore")
 
         obj = tools.diskmanager.DiskManager(datastore_name=datastore_name)
-        obj.umountDisk( request.volume_id, request.target_path )
+        try:
+            obj.umountDisk( request.volume_id, request.target_path )
+        except FileNotFoundError:
+            logger.info("node.unpublish_volume already_detached volume_id=%s", request.volume_id)
         return csi_pb2.NodeUnpublishVolumeResponse()
         
     def NodePublishVolume( self, request, context):

@@ -6,7 +6,7 @@
 include:
   - project: 'inuits/gitlab-ci/pipeline-templates'
     file: 'common-pipeline.yml'
-    ref: 'v1.0.2'
+    ref: 'v4.13.5'
 
 
 variables:

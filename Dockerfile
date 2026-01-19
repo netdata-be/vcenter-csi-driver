@@ -1,10 +1,10 @@
 ARG BUILD_VERSION
 
-FROM python:3.10-slim-bullseye
+FROM python:3.14.2-alpine
 
 RUN pip3 install google-api-python-client grpcio pyvmomi
 
-RUN apt update && apt install -y xfsprogs btrfs-progs && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache btrfs-progs xfsprogs 
 
 RUN mkdir -p /entrypoint.py/tools/
 

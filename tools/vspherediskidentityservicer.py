@@ -16,18 +16,16 @@ class VSphereDiskIdentityServicer(csi_pb2_grpc.IdentityServicer):
     """Provides methods that implement functionality of route guide server."""
     def GetPluginInfo(self, request, context):
         logger.info('identity.get_plugin_info')
-        obj = csi_pb2.GetPluginInfoResponse()
-        obj.name='cloudli_vmware'
-        obj.vendor_version=VERSION
-        return obj
+        return csi_pb2.GetPluginInfoResponse(
+            name="cloudli_vmware",
+            vendor_version=VERSION,
+        )
     def GetPluginCapabilities(self, request, context):
         logger.info('identity.get_plugin_capabilities')
 
-        response = csi_pb2.GetPluginCapabilitiesResponse()
         controller_service = csi_pb2.PluginCapability.Service(type=1)
         capability = csi_pb2.PluginCapability(service=controller_service)
-        response.capabilities.append(capability)
-        return response
+        return csi_pb2.GetPluginCapabilitiesResponse(capabilities=[capability])
     def Probe(self,request,context):
         logger.debug('identity.probe')
         obj = tools.diskmanager.DiskManager()

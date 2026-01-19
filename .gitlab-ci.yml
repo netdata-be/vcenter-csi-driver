@@ -2,13 +2,6 @@
 ###############################################################################
 # TERRAFORM PIPELINE
 ###############################################################################
-
-include:
-  - project: 'inuits/gitlab-ci/pipeline-templates'
-    file: 'pipelines/docker-build.yml'
-    ref: 'v4.13.5'
-
-
 variables:
   CUSTOMER: 'inuits'
   PROJECT: 'container-infra'
@@ -26,4 +19,11 @@ variables:
 
   PUSH_REGISTRY_PROD: nexus.inuits.io:5017
   PULL_REGISTRY_PROD: nexus.inuits.io:5017
+
+
+include:
+  - project: 'inuits/gitlab-ci/pipeline-templates'
+    file: 'pipelines/docker-build.yml'
+    ref: 'v4.13.5'
+
 

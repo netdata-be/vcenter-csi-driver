@@ -14,9 +14,9 @@ variables:
   PROJECT: 'container-infra'
   APPLICATION: 'vcenter-csi-driver'
 
-  IMAGE_TAG: &image_version 1.2.0
+  IMAGE_TAG: '1.2.0'
 
-  DOCKER_EXTRA_BUILD_FLAGS: --build-arg BUILD_VERSION=*image_version
+  DOCKER_EXTRA_BUILD_FLAGS: --build-arg BUILD_VERSION=1.2.0
 
   PUSH_REGISTRY_DEV: nexus.inuits.io:5017
   PULL_REGISTRY_DEV: nexus.inuits.io:5017

@@ -10,13 +10,16 @@ include:
 
 
 variables:
-  SKIP_DEPLOY: 'true'
   CUSTOMER: 'inuits'
   PROJECT: 'container-infra'
   APPLICATION: 'vcenter-csi-driver'
-  CONSUL_HTTP_ADDR: 'https://consul.service.consul:8501'
-  CONSUL_HTTP_SSL_VERIFY: 'false'
-  REGISTRY_PROXY: 'registry-dev.cloud.inuits.io'
-  DEV_DOCKER_REGISTRY_URL: 'nexus.inuits.io:5017'
-  PROD_DOCKER_REGISTRY_URL: 'nexus.inuits.io:5017'
-  UAT_DOCKER_REGISTRY_URL: 'nexus.inuits.io:5017'
+
+  PUSH_REGISTRY_DEV: nexus.inuits.io:5017
+  PULL_REGISTRY_DEV: nexus.inuits.io:5017
+
+  PUSH_REGISTRY_UAT: nexus.inuits.io:5017
+  PULL_REGISTRY_UAT: nexus.inuits.io:5017
+
+  PUSH_REGISTRY_PROD: nexus.inuits.io:5017
+  PULL_REGISTRY_PROD: nexus.inuits.io:5017
+

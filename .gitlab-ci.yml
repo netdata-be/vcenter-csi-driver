@@ -5,13 +5,14 @@
 
 include:
   - project: 'inuits/gitlab-ci/pipeline-templates'
-    file: 'common-pipeline.yml'
+    file: 'pipelines/docker-build.yml'
     ref: 'v4.13.5'
 
 
 variables:
   SKIP_DEPLOY: 'true'
   CUSTOMER: 'inuits'
+  PROJECT: 'container-infra'
   APPLICATION: 'vcenter-csi-driver'
   CONSUL_HTTP_ADDR: 'https://consul.service.consul:8501'
   CONSUL_HTTP_SSL_VERIFY: 'false'

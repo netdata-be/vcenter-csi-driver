@@ -23,11 +23,10 @@ def _lower_volume_context(request):
 class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
     """Provides methods that implement functionality of route guide server."""
     def NodeGetInfo( self, request, context ):
-        response = csi_pb2.NodeGetInfoResponse(
-            node_id=os.getenv('VMWARE_HOSTNAME', socket.gethostname()),
-            max_volumes_per_node=15,
-        )
+        response = csi_pb2.NodeGetInfoResponse()
+        response.node_id = os.getenv('VMWARE_HOSTNAME', socket.gethostname())
         logger.info("node.get_info node_id=%s", response.node_id)
+        response.max_volumes_per_node = 15
 
         return response
 
@@ -85,9 +84,13 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
 
         logger.info("node.get_capabilities")
 
+        response = csi_pb2.NodeGetCapabilitiesResponse()
+
         capability_rpc = csi_pb2.NodeServiceCapability.RPC(type=3)
         capability = csi_pb2.NodeServiceCapability(rpc=capability_rpc)
-        return csi_pb2.NodeGetCapabilitiesResponse(capabilities=[capability])
+        response.capabilities.append(capability)
+
+        return response
 
     def NodeExpandVolume(self, request, context):
         logger.info("node.expand_volume volume_id=%s volume_path=%s staging_path=%s", request.volume_id, request.volume_path, request.staging_target_path)

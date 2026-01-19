@@ -18,14 +18,15 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
     def ControllerGetCapabilities( self,request,context):
         logger.info("controller.get_capabilities")
 
+        response = csi_pb2.ControllerGetCapabilitiesResponse()
+
         # Only advertise capabilities that are actually implemented; publish/unpublish is node-only.
-        capabilities = []
         for cap_type in (1, 3, 9):
             capability_rpc = csi_pb2.ControllerServiceCapability.RPC(type=cap_type)
             capability = csi_pb2.ControllerServiceCapability(rpc=capability_rpc)
-            capabilities.append(capability)
+            response.capabilities.append(capability)
 
-        return csi_pb2.ControllerGetCapabilitiesResponse(capabilities=capabilities)
+        return response
     def ListVolumes(self,request,context):
         logger.info('controller.list_volumes max_entries=%s starting_token=%s', request.max_entries, request.starting_token)
         folder = os.getenv('VMWARE_FOLDER', 'fcd/').strip()

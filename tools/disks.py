@@ -347,8 +347,13 @@ def mount_fcd( disk, target, fs_type=None, mount_flags=None ):
         formatDisk(device_path, resolved_fs)
 
     mount_cmd = ["mount"]
-    if mount_flags:
-        mount_cmd.extend(["-o", ",".join(mount_flags)])
+    mount_opts = list(mount_flags or [])
+    if resolved_fs == "xfs" and "nouuid" not in mount_opts:
+        # Avoid duplicate UUID issues when cloning XFS volumes
+        mount_opts.append("nouuid")
+
+    if mount_opts:
+        mount_cmd.extend(["-o", ",".join(mount_opts)])
 
     mount_cmd.extend(["-t", resolved_fs, device_path, target])
 

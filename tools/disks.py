@@ -6,6 +6,7 @@ import time
 import os
 import socket
 import math
+import glob
 
 from subprocess import CalledProcessError
 
@@ -215,10 +216,23 @@ def formatDisk(disk, fs_type=None):
     logger.info("disk.format complete device=%s", device_path)
 
 def getDeviceName( diskUnit ):
-    deviceName = 'sd' + chr( 97 + diskUnit )
-    logger.debug("getDeviceName for unit number %s is %s", diskUnit, deviceName)
+    """
+    Resolve the Linux block device name for a given SCSI unit number.
+    We look up /sys/class/scsi_device/*:*:<unit>:*/device/block and
+    return the first match (e.g. 'sdd' for unit 3). If no mapping is
+    found we fall back to the legacy alphabetical guess.
+    """
+    sysfs_glob = f"/sys/class/scsi_device/*:*:{diskUnit}:*/device/block/*"
+    matches = glob.glob(sysfs_glob)
+    if matches:
+        device_name = os.path.basename(matches[0])
+        logger.debug("getDeviceName resolved via sysfs unit=%s device=%s path=%s", diskUnit, device_name, matches[0])
+        return device_name
 
-    return deviceName
+    # Fallback to the previous deterministic guess
+    device_name = 'sd' + chr(97 + diskUnit)
+    logger.warning("getDeviceName fallback unit=%s device=%s pattern=%s", diskUnit, device_name, sysfs_glob)
+    return device_name
 
 def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False):
     """
@@ -248,7 +262,7 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False):
 
     if found != None :
         logger.info("vm.disk.attach already_present vm=%s unit=%s backing=%s", vm.name, unit_number, vdisk.config.backing.filePath)
-        logger.debug("vm.disk.attach device_detail %s", dev)
+        logger.debug("getDeviceNamevm.disk.attach device_detail %s", dev)
     else:
         logger.info("vm.disk.attach add vm=%s unit=%s backing=%s controller=%s", vm.name, unit_number, vdisk.config.backing.filePath, controller.key)
         # Setting backings

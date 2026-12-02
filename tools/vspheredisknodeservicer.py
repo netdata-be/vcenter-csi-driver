@@ -7,6 +7,7 @@ import grpc
 import logging
 import os
 import socket
+from pyVmomi import vim
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -82,13 +83,30 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
         mount_flags = list(request.volume_capability.mount.mount_flags)
         obj = tools.diskmanager.DiskManager(datastore_name=datastore_name)
         try:
-            obj.mountDisk( request.volume_id, request.target_path, fs_type=fs_type, mount_flags=mount_flags, multi_writer=multi_writer )
+            obj.mountDisk( request.volume_id, request.target_path, fs_type=fs_type, mount_flags=mount_flags, multi_writer=multi_writer, grpc_context=context )
         except FileNotFoundError as exc:
             logger.error("node.publish_volume not_found volume_id=%s error=%s", request.volume_id, exc)
             context.abort(grpc.StatusCode.NOT_FOUND, str(exc))
         except ValueError as exc:
             logger.error("node.publish_volume invalid volume_id=%s error=%s", request.volume_id, exc)
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+        except tools.disks.FileLockedException as exc:
+            logger.error("node.publish_volume file_locked volume_id=%s error=%s", request.volume_id, exc)
+            context.abort(grpc.StatusCode.ABORTED, f"Failed to publish volume: {exc}")
+        except vim.fault.InvalidState as exc:
+            for fault_msg in getattr(exc, 'faultMessage', []):
+                if fault_msg.key == 'vim.hostd.vmsvc.cbt.fcdCbtMismatch':
+                    vmdk_path = next((a.value for a in fault_msg.arg if a.key == 'path'), 'unknown')
+                    logger.error("node.publish_volume cbt_mismatch volume_id=%s disk=%s", request.volume_id, vmdk_path)
+                    context.abort(
+                        grpc.StatusCode.INTERNAL,
+                        f"Cannot attach volume '{request.volume_id}': CBT mismatch on disk {vmdk_path}. "
+                        f"A snapshot cycle was attempted automatically to activate CBT on the VM, but the attach still failed. "
+                        f"Check vCenter tasks for errors on the VM, or disable CBT on the FCD manually: "
+                        f"govc disk.update -cbt=false <disk-id>."
+                    )
+            logger.error("node.publish_volume invalid_state volume_id=%s error=%s", request.volume_id, exc)
+            context.abort(grpc.StatusCode.INTERNAL, f"Failed to publish volume: {exc}")
         except Exception as exc:
             logger.error("node.publish_volume failed volume_id=%s error=%s", request.volume_id, exc)
             context.abort(grpc.StatusCode.INTERNAL, f"Failed to publish volume: {exc}")

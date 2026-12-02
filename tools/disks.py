@@ -22,6 +22,129 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+class FileLockedException(Exception):
+    """VMDK is locked by a stale VMX process (typically after a power failure)."""
+    pass
+
+
+def _resolve_vmfs_lock_host(content, lock_mac_str):
+    """
+    Resolve a VMFS lock MAC identifier to an ESXi host name.
+
+    The VMFS lock 'MAC' (e.g. '6a33e585-6f8374b5-b7b6-62dc6750004a') is a
+    UUID-like host identifier whose last 12 hex chars are the actual NIC MAC
+    (e.g. '62dc6750004a' -> '62:dc:67:50:00:4a'). We match this against every
+    ESXi host's vmkernel and physical NIC MACs.
+    """
+    hex_only = lock_mac_str.replace('-', '').replace(':', '').lower()
+    if len(hex_only) < 12:
+        return None
+    nic_mac = ':'.join(hex_only[-12:][i:i+2] for i in range(0, 12, 2))
+
+    container = content.viewManager.CreateContainerView(
+        content.rootFolder, [vim.HostSystem], True
+    )
+    try:
+        for host in container.view:
+            try:
+                net = host.config.network
+                for vnic in (net.vnic or []):
+                    if getattr(vnic.spec, 'mac', '').lower() == nic_mac:
+                        return host.name
+                for pnic in (net.pnic or []):
+                    if getattr(pnic, 'mac', '').lower() == nic_mac:
+                        return host.name
+            except Exception:
+                continue
+    finally:
+        container.Destroy()
+    return None
+
+
+def _extract_lock_mac(exc):
+    """Extract the raw VMFS lock MAC string from a vim.fault.FileLocked exception."""
+    for fm in getattr(exc, 'faultMessage', []):
+        key = getattr(fm, 'key', '')
+        if key == 'msg.disklib.lockinfo.vmfs':
+            args = {a.key: a.value for a in getattr(fm, 'arg', [])}
+            mac = args.get('2')
+            if mac:
+                return mac
+        elif key == 'FileLockInfo':
+            for line in getattr(fm, 'message', '').splitlines():
+                if ':' in line:
+                    k, _, v = line.partition(':')
+                    if k.strip() == 'mac':
+                        return v.strip()
+    return None
+
+
+def _describe_file_locked(exc, disk_path=None, content=None):
+    """Extract human-readable lock info from a vim.fault.FileLocked exception."""
+    mac = None
+    lock_mode = None
+    locked_file = disk_path
+
+    for fm in getattr(exc, 'faultMessage', []):
+        key = getattr(fm, 'key', '')
+        msg = getattr(fm, 'message', '')
+        args = {a.key: a.value for a in getattr(fm, 'arg', [])}
+
+        if key == 'msg.disklib.lockinfo.vmfs':
+            locked_file = locked_file or args.get('1')
+            mac = args.get('2') or mac
+            lock_mode = args.get('3') or lock_mode
+        elif key == 'FileLockInfo':
+            for line in msg.splitlines():
+                if ':' in line:
+                    k, _, v = line.partition(':')
+                    k, v = k.strip(), v.strip()
+                    if k == 'mac' and not mac:
+                        mac = v
+                    elif k == 'filePath' and not locked_file:
+                        locked_file = v
+                    elif k == 'lockMode' and not lock_mode:
+                        lock_mode = v
+
+    host_name = None
+    if mac and content is not None:
+        try:
+            host_name = _resolve_vmfs_lock_host(content, mac)
+        except Exception:
+            pass
+
+    disk_desc = f"Disk '{locked_file}'" if locked_file else "A VMDK disk"
+    if host_name:
+        owner_desc = f"ESXi host '{host_name}' (MAC: {mac})" if mac else f"ESXi host '{host_name}'"
+    elif mac:
+        owner_desc = f"an ESXi host with MAC address {mac}"
+    else:
+        owner_desc = "another ESXi host"
+
+    parts = [f"{disk_desc} is locked by {owner_desc}."]
+    if lock_mode:
+        parts.append(f"Lock mode: {lock_mode}.")
+
+    if host_name:
+        parts.append(
+            f"To resolve: "
+            f"(1) In vCenter, check whether a VM on host '{host_name}' still has this disk attached — if so and it is powered on, detach it first. "
+            f"(2) If the VM/host crashed, power it off in vCenter, then remove the disk from its hardware config. "
+            f"(3) If no VM claims the disk, SSH into '{host_name}' and run: "
+            f"vmkfstools -D '{locked_file}' to inspect, then vmkfstools --reclaimHWLock to break the stale lock."
+        )
+    else:
+        parts.append(
+            "To resolve: "
+            "(1) In vCenter, find the ESXi host with this MAC address under Hosts. "
+            "(2) Check if a powered-on VM on that host still has this disk attached — if so, detach it first. "
+            "(3) If the owning host/VM crashed, power it off in vCenter, then detach the disk from its hardware config. "
+            "(4) If no VM claims the disk, SSH into the VMFS datastore owner host and run: "
+            f"vmkfstools -D '{locked_file}' to inspect, then vmkfstools --reclaimHWLock to break the stale lock."
+        )
+    return " ".join(parts)
+
+
 def _normalize_device_path(dev):
     return dev if dev.startswith("/dev/") else f"/dev/{dev}"
 
@@ -246,31 +369,91 @@ def getDeviceName( diskUnit ):
     logger.warning("getDeviceName fallback unit=%s device=%s pattern=%s", diskUnit, device_name, sysfs_glob)
     return device_name
 
-def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False):
+def _force_unlock_disk(content, backing_file_path, exclude_vm=None):
+    """
+    Find which VM still has this VMDK attached and detach it if powered off.
+
+    After a power failure, the VMX process dies without calling ReconfigVM to
+    remove the disk, leaving the VMFS lock file in place. vSphere still shows
+    the disk in that VM's hardware config. Removing it there releases the lock.
+
+    Returns (detached, owner_name):
+      (True,  vm_name) — disk detached from a powered-off stale owner
+      (False, vm_name) — owner found but it is powered on; not safe to detach
+      (False, None)    — no owner found in the vSphere inventory
+    """
+    container = content.viewManager.CreateContainerView(
+        content.rootFolder, [vim.VirtualMachine], True
+    )
+    try:
+        for candidate in container.view:
+            if exclude_vm is not None and candidate._moId == exclude_vm._moId:
+                continue
+            try:
+                devices = candidate.config.hardware.device
+            except Exception:
+                continue
+            for dev in devices:
+                if not hasattr(dev.backing, 'fileName'):
+                    continue
+                if dev.backing.fileName != backing_file_path:
+                    continue
+                owner_name = candidate.name
+                power_state = candidate.runtime.powerState
+                logger.warning(
+                    "disk.force_unlock stale_owner vm=%s power_state=%s backing=%s",
+                    owner_name, power_state, backing_file_path,
+                )
+                if power_state != vim.VirtualMachine.PowerState.poweredOff:
+                    logger.warning(
+                        "disk.force_unlock skip vm=%s reason=vm_powered_on",
+                        owner_name,
+                    )
+                    return False, owner_name
+                spec = vim.vm.ConfigSpec()
+                rm = vim.vm.device.VirtualDeviceSpec()
+                rm.operation = vim.vm.device.VirtualDeviceSpec.Operation.remove
+                rm.device = dev
+                spec.deviceChange = [rm]
+                logger.info(
+                    "disk.force_unlock detach vm=%s unit=%s backing=%s",
+                    owner_name, dev.unitNumber, backing_file_path,
+                )
+                WaitForTask(candidate.ReconfigVM_Task(spec=spec))
+                logger.info("disk.force_unlock complete vm=%s backing=%s", owner_name, backing_file_path)
+                return True, owner_name
+    finally:
+        container.Destroy()
+    logger.info("disk.force_unlock no_stale_owner backing=%s", backing_file_path)
+    return False, None
+
+
+def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_context=None):
     """
     Add already existing first class disk to vm
     """
-    unit_number = 0
     found = None
+    used_units = set()
     ds_name = getattr(datastore, 'name', datastore)
     logger.info("vm.disk.attach scan vm=%s datastore=%s backing=%s", vm.name, ds_name, vdisk.config.backing.filePath)
     for dev in vm.config.hardware.device:
         if hasattr(dev.backing, 'fileName'):
             logger.debug("vm.disk.attach device vm=%s unit=%s backing=%s", vm.name, dev.unitNumber, dev.backing.fileName)
-
-            if ( dev.backing.fileName == vdisk.config.backing.filePath ):
+            used_units.add(int(dev.unitNumber))
+            if dev.backing.fileName == vdisk.config.backing.filePath:
                 found = dev
-                unit_number = int(dev.unitNumber)
-            else:
-                unit_number = int(dev.unitNumber) + 1
-
-            # unit_number 7 reserved for scsi controller
-            if unit_number == 7:
-                unit_number += 1
-            if unit_number >= 16:
-                raise Exception("We don't support this many disks.")
         if isinstance(dev, vim.vm.device.VirtualSCSIController):
             controller = dev
+
+    if found is not None:
+        unit_number = int(found.unitNumber)
+        tools.metrics.track_idempotent_operation('disk_attach', 'already_attached')
+    else:
+        # unit 7 is reserved for the SCSI controller
+        free_units = [u for u in range(16) if u != 7 and u not in used_units]
+        if not free_units:
+            raise Exception("We don't support this many disks.")
+        unit_number = free_units[0]
 
     if found != None :
         logger.info("vm.disk.attach already_present vm=%s unit=%s backing=%s", vm.name, unit_number, vdisk.config.backing.filePath)
@@ -302,10 +485,110 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False):
         spec.deviceChange = dev_changes
 
         #Sending the request
-        task = vm.ReconfigVM_Task( spec=spec )
+        _max_retries = int(os.getenv("FILE_LOCKED_RETRIES", "3"))
+        _retry_delay = float(os.getenv("FILE_LOCKED_RETRY_DELAY", "5"))
+        _last_locked_exc = None
+        _cbt_disabled = False
+        for attempt in range(_max_retries + 1):
+            if grpc_context is not None and not grpc_context.is_active():
+                logger.warning(
+                    "vm.disk.attach grpc_cancelled vm=%s backing=%s attempt=%d — client disconnected, aborting",
+                    vm.name, vdisk.config.backing.filePath, attempt + 1,
+                )
+                return None
+            task = vm.ReconfigVM_Task(spec=spec)
+            try:
+                with tools.metrics.track_vcenter_task('disk_attach'):
+                    WaitForTask(task)
+                _last_locked_exc = None
+                break
+            except vim.fault.FileLocked as exc:
+                _last_locked_exc = exc
+                if attempt < _max_retries:
+                    _lock_mac = _extract_lock_mac(exc)
+                    _lock_host = None
+                    if _lock_mac and content is not None:
+                        try:
+                            _lock_host = _resolve_vmfs_lock_host(content, _lock_mac)
+                        except Exception:
+                            pass
+                    _owner = f"host '{_lock_host}'" if _lock_host else (f"MAC {_lock_mac}" if _lock_mac else "unknown host")
+                    logger.warning(
+                        "vm.disk.attach file_locked vm=%s backing=%s lock_owner=%s attempt=%d/%d retrying_in=%.0fs",
+                        vm.name, vdisk.config.backing.filePath, _owner, attempt + 1, _max_retries, _retry_delay,
+                    )
+                    if grpc_context is not None and not grpc_context.is_active():
+                        logger.warning(
+                            "vm.disk.attach grpc_cancelled vm=%s backing=%s — client disconnected during sleep, aborting",
+                            vm.name, vdisk.config.backing.filePath,
+                        )
+                        return None
+                    time.sleep(_retry_delay)
+            except vim.fault.InvalidState as exc:
+                is_cbt_mismatch = any(
+                    getattr(fm, 'key', '') == 'vim.hostd.vmsvc.cbt.fcdCbtMismatch'
+                    for fm in getattr(exc, 'faultMessage', [])
+                )
+                if is_cbt_mismatch and not _cbt_disabled and content is not None:
+                    logger.warning(
+                        "vm.disk.attach cbt_mismatch vm=%s backing=%s disabling_disk_cbt",
+                        vm.name, vdisk.config.backing.filePath,
+                    )
+                    content.vStorageObjectManager.ClearVStorageObjectControlFlags(
+                        id=vdisk.config.id,
+                        datastore=datastore,
+                        controlFlags=[vim.vslm.VStorageObjectControlFlag.enableChangedBlockTracking],
+                    )
+                    _cbt_disabled = True
+                else:
+                    raise
 
-        # Wait for VM to finish deployment
-        WaitForTask( task )
+        if _last_locked_exc is not None:
+            # Retries exhausted — try to find and detach the stale owner VM
+            if content is not None:
+                logger.warning(
+                    "vm.disk.attach file_locked_retries_exhausted vm=%s backing=%s attempting_force_unlock",
+                    vm.name, vdisk.config.backing.filePath,
+                )
+                try:
+                    unlocked, owner_name = _force_unlock_disk(content, vdisk.config.backing.filePath, exclude_vm=vm)
+                except Exception as unlock_exc:
+                    logger.error(
+                        "vm.disk.attach force_unlock_error vm=%s backing=%s error=%s",
+                        vm.name, vdisk.config.backing.filePath, unlock_exc,
+                    )
+                    unlocked, owner_name = False, None
+
+                if unlocked:
+                    logger.info(
+                        "vm.disk.attach force_unlock_succeeded vm=%s owner=%s backing=%s retrying_attach",
+                        vm.name, owner_name, vdisk.config.backing.filePath,
+                    )
+                    task = vm.ReconfigVM_Task(spec=spec)
+                    try:
+                        with tools.metrics.track_vcenter_task('disk_attach'):
+                            WaitForTask(task)
+                    except vim.fault.FileLocked as exc:
+                        raise FileLockedException(
+                            _describe_file_locked(exc, vdisk.config.backing.filePath, content=content) +
+                            f" Disk was detached from stale owner VM '{owner_name}' but the lock persists. "
+                            f"The VMFS datastore may need additional time to release the lock — retry in a few minutes."
+                        ) from exc
+                    # Fall through to rescan below
+                elif owner_name is not None:
+                    raise FileLockedException(
+                        f"Disk '{vdisk.config.backing.filePath}' is locked by VM '{owner_name}' which is "
+                        f"still powered on. Manually detach the disk from '{owner_name}' in vCenter, "
+                        f"or power it off first."
+                    ) from _last_locked_exc
+                else:
+                    raise FileLockedException(
+                        _describe_file_locked(_last_locked_exc, vdisk.config.backing.filePath, content=content)
+                    ) from _last_locked_exc
+            else:
+                raise FileLockedException(
+                    _describe_file_locked(_last_locked_exc, vdisk.config.backing.filePath)
+                ) from _last_locked_exc
 
     rescan_disk(unit_number)
 
@@ -314,17 +597,23 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False):
 
     logger.info("vm.disk.attach checking mounts host=%s device=/dev/%s", socket.gethostname(), getDeviceName(unit_number))
 
-    mounts = []
-    with open('/proc/mounts','r') as f:
-        mounts = [line.split()[0] for line in f.readlines()]   
-    
-    logger.debug("vm.disk.attach mounts %s", mounts)
+    while True:
+        with open("/proc/mounts", "r") as f:
+            mounts = [line.split()[0] for line in f.readlines()]
+        logger.debug("vm.disk.attach mounts %s", mounts)
 
-    while "/dev/" + getDeviceName(unit_number) in mounts :
+        if "/dev/" + getDeviceName(unit_number) not in mounts:
+            break
+
         logger.info("vm.disk.attach pre_unmount device=/dev/%s", getDeviceName(unit_number))
-        r=applyChanges("umount /dev/" + getDeviceName(unit_number) )
-        if r.returncode != 0 :
-            raise Exception("Non zero return code from execution of " + str(r.stderr) )
+        r = applyChanges("umount /dev/" + getDeviceName(unit_number))
+        if r.returncode != 0:
+            stderr = r.stderr.decode().lower()
+            stdout = r.stdout.decode().lower()
+            if "not mounted" in stderr or "not mounted" in stdout:
+                logger.info("vm.disk.attach umount idempotent-ignore device=/dev/%s", getDeviceName(unit_number))
+                break
+            raise Exception("Non zero return code from execution of " + str(r.stderr))
 
     logger.info("vm.disk.attach complete vm=%s unit=%s device=/dev/%s", vm.name, unit_number, getDeviceName(unit_number))
 
@@ -385,21 +674,14 @@ def remove_fcd_from_vm(vm, vdisk, datastore):
     """
     ds_name = getattr(datastore, 'name', datastore)
     logger.info("vm.disk.detach start vm=%s datastore=%s backing=%s", vm.name, ds_name, getattr(vdisk.config.backing, "filePath", "<unknown>") if vdisk else "<none>")
-    unit_number = 0
-    if vdisk == None : 
+    if vdisk == None :
         logger.info("vm.disk.detach skip vm=%s reason=no_disk", vm.name)
-        return 
+        return
     found = 0
     for dev in vm.config.hardware.device:
         if hasattr(dev.backing, 'fileName'):
             if ( dev.backing.fileName == vdisk.config.backing.filePath ):
                 found = dev
-            unit_number = int(dev.unitNumber) + 1
-            # unit_number 7 reserved for scsi controller
-            if unit_number == 7:
-                unit_number += 1
-            if unit_number >= 16:
-                raise Exception("We don't support this many disks.")
         if isinstance(dev, vim.vm.device.VirtualSCSIController):
             controller = dev
 
@@ -415,7 +697,7 @@ def remove_fcd_from_vm(vm, vdisk, datastore):
     with tools.metrics.track_vcenter_task('disk_detach'):
         WaitForTask(vm.ReconfigVM_Task(spec=spec))
 
-    logger.info("vm.disk.detach complete vm=%s unit=%s", vm.name, unit_number)
+    logger.info("vm.disk.detach complete vm=%s unit=%s", vm.name, found.unitNumber)
     
     return True
    

@@ -241,13 +241,16 @@ class DiskManager():
         return final_bytes
 
     @tools.metrics.track_disk_operation('mount')
-    def mountDisk(self, name, target, fs_type=None, mount_flags=None, multi_writer=False):
+    def mountDisk(self, name, target, fs_type=None, mount_flags=None, multi_writer=False, grpc_context=None):
         logger.info("diskmanager.mount start host=%s volume=%s target=%s fs=%s mount_flags=%s", self.hostname, name, target, fs_type, mount_flags)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         datastore, disk = self._ensure_datastore_for_volume(name)
         if disk is None:
             raise FileNotFoundError(f"Volume '{name}' not found on any datastore")
-        unit_number = add_fcd_to_vm( vm, disk, datastore, multi_writer=multi_writer )
+        unit_number = add_fcd_to_vm( vm, disk, datastore, multi_writer=multi_writer, content=self.content, grpc_context=grpc_context )
+        if unit_number is None:
+            logger.info("diskmanager.mount aborted host=%s volume=%s reason=grpc_cancelled", self.hostname, name)
+            return
         mount_fcd( '/dev/'+ getDeviceName(unit_number), target, fs_type=fs_type, mount_flags=mount_flags, name=name )
         logger.info("diskmanager.mount complete host=%s volume=%s target=%s device=/dev/%s", self.hostname, name, target, getDeviceName(unit_number))
 

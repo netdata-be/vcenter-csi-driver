@@ -7,6 +7,8 @@ import time
 import os
 import math
 import glob
+import re
+import shlex
 
 from subprocess import CalledProcessError
 
@@ -228,15 +230,23 @@ def search_for_obj(content, vim_type, name, folder=None, recurse=True):
     if folder is None:
         folder = content.rootFolder
 
-    obj = None
+    # Fetch the names of all objects in one PropertyCollector call instead of one
+    # round-trip per object (reading .name on each object), which is slow with many VMs.
     container = content.viewManager.CreateContainerView(folder, vim_type, recurse)
-
-    for managed_object_ref in container.view:
-        if managed_object_ref.name == name:
-            obj = managed_object_ref
-            break
-    container.Destroy()
-    return obj
+    try:
+        pc = vmodl.query.PropertyCollector
+        traversal = pc.TraversalSpec(name="view", path="view", skip=False, type=vim.view.ContainerView)
+        spec = pc.FilterSpec(
+            objectSet=[pc.ObjectSpec(obj=container, skip=True, selectSet=[traversal])],
+            propSet=[pc.PropertySpec(type=t, pathSet=["name"], all=False) for t in vim_type],
+        )
+        for obj_content in content.propertyCollector.RetrieveContents([spec]):
+            for prop in obj_content.propSet or []:
+                if prop.name == "name" and prop.val == name:
+                    return obj_content.obj
+        return None
+    finally:
+        container.Destroy()
 
 def get_obj(content, vim_type, name, folder=None, recurse=True):
     """
@@ -251,22 +261,52 @@ def get_obj(content, vim_type, name, folder=None, recurse=True):
         raise RuntimeError(f"Managed object '{name}' of type(s) {type_names} not found.")
     return obj
 
+# (datastore moid, volume name) -> FCD id. FCDs can only be looked up by id, so without
+# this every lookup lists all disks of a datastore and retrieves them one by one.
+_disk_id_cache = {}
+
+
+def _cache_key(datastore, name):
+    return (getattr(datastore, '_moId', str(datastore)), name)
+
+
+def _retrieve_cached(storage, datastore, name):
+    """The FCD for name via the cached id, or None when not cached or no longer valid."""
+    key = _cache_key(datastore, name)
+    disk_id = _disk_id_cache.get(key)
+    if disk_id is None:
+        return None
+    try:
+        obj = storage.RetrieveVStorageObject(datastore=datastore, id=disk_id)
+    except vim.fault.VimFault:
+        obj = None  # deleted or broken since it was cached: fall back to a scan
+    if obj is None or obj.config.name != name:
+        _disk_id_cache.pop(key, None)
+        return None
+    return obj
+
+
 def find_disk( content, storage, datastore, name, raw = False):
     ds_name = getattr(datastore, 'name', datastore)
-    logger.debug("volume.find volume=%s datastore=%s", name, ds_name)
-    for i in storage.ListVStorageObject(datastore=datastore) :
-        try:
-            vStorageObject = storage.RetrieveVStorageObject(datastore=datastore,id=i)
-            if ( vStorageObject.config.name == name ):
-                logger.debug("volume.find found volume=%s datastore=%s path=%s", vStorageObject.config.name, ds_name, vStorageObject.config.backing.filePath)
-                if raw : 
-                    return i
-                else:
-                    return vStorageObject
-        except:
-            continue
-    logger.debug("volume.find not_found volume=%s datastore=%s", name, ds_name)
-    return None
+    vStorageObject = _retrieve_cached(storage, datastore, name)
+    if vStorageObject is None:
+        logger.debug("volume.find scan volume=%s datastore=%s", name, ds_name)
+        for i in storage.ListVStorageObject(datastore=datastore):
+            try:
+                candidate = storage.RetrieveVStorageObject(datastore=datastore, id=i)
+            except vim.fault.VimFault as exc:
+                # One broken or just-deleted disk must not hide the others.
+                logger.debug("volume.find skip id=%s datastore=%s error=%s", getattr(i, 'id', i), ds_name, exc)
+                continue
+            _disk_id_cache[_cache_key(datastore, candidate.config.name)] = i
+            if candidate.config.name == name:
+                vStorageObject = candidate
+                break
+    if vStorageObject is None:
+        logger.debug("volume.find not_found volume=%s datastore=%s", name, ds_name)
+        return None
+    logger.debug("volume.find found volume=%s datastore=%s path=%s", name, ds_name, vStorageObject.config.backing.filePath)
+    return vStorageObject.config.id if raw else vStorageObject
 def prepare_disk(vm, datastore, disk, fs_type=None):
     disk_name = getattr(getattr(disk, "config", None), "name", "<unknown>")
     ds_name = getattr(datastore, 'name', datastore)
@@ -650,40 +690,62 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_c
     logger.debug("volume.attach rescanned vm=%s unit=%s", vm.name, unit_number)
     time.sleep(1)
 
-    logger.debug("volume.attach check_not_mounted vm=%s device=/dev/%s", vm.name, getDeviceName(unit_number))
-
-    while True:
-        with open("/proc/mounts", "r") as f:
-            mounts = [line.split()[0] for line in f.readlines()]
-        logger.debug("volume.attach mounted_devices %s", " ".join(mounts))
-
-        if "/dev/" + getDeviceName(unit_number) not in mounts:
-            break
-
-        logger.warning("volume.attach unmounting device=/dev/%s reason=device_already_mounted_on_this_node", getDeviceName(unit_number))
-        r = applyChanges("umount /dev/" + getDeviceName(unit_number), quiet=True)
-        if r.returncode != 0:
-            stderr = r.stderr.decode().lower()
-            stdout = r.stdout.decode().lower()
-            if "not mounted" in stderr or "not mounted" in stdout:
-                logger.debug("volume.attach not_mounted_anymore device=/dev/%s", getDeviceName(unit_number))
-                break
-            raise Exception(f"umount /dev/{getDeviceName(unit_number)} failed (rc={r.returncode}): {_oneline(r.stderr)}")
-
-    logger.debug("volume.attach done vm=%s unit=%s device=/dev/%s", vm.name, unit_number, getDeviceName(unit_number))
+    # A device that is already mounted (e.g. the same volume used by another allocation on
+    # this node) is left alone: unmounting it here would pull it away from a running task.
+    device = "/dev/" + getDeviceName(unit_number)
+    logger.debug("volume.attach done vm=%s unit=%s device=%s mounted_at=%s",
+                 vm.name, unit_number, device, ",".join(mount_targets_of(device)) or "-")
 
     return unit_number
-def umount_fcd( target ):
-    """Unmount target. Not being mounted is fine; any other failure is logged and ignored."""
-    logger.debug("volume.unmount target=%s", target)
-    r = applyChanges("umount " + target, quiet=True)
-    if r.returncode != 0:
-        output = (_oneline(r.stderr) + " " + _oneline(r.stdout)).lower()
-        if any(text in output for text in ("not mounted", "not currently mounted", "no mount point", "no such file")):
+
+
+def _unescape_mount_field(value):
+    """/proc/mounts writes space, tab, newline and backslash as octal escapes (\\040, ...)."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), value)
+
+
+def read_mounts():
+    """Current mounts as a list of (device, target, fs_type)."""
+    mounts = []
+    with open("/proc/mounts", "r") as fh:
+        for line in fh:
+            parts = line.split()
+            if len(parts) >= 3:
+                mounts.append((_unescape_mount_field(parts[0]), _unescape_mount_field(parts[1]), parts[2]))
+    return mounts
+
+
+def _same_path(a, b):
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
+def mount_targets_of(device):
+    """All mount points of a block device."""
+    return [target for dev, target, _ in read_mounts() if dev.startswith("/") and _same_path(dev, device)]
+
+
+def device_mounted_at(target):
+    """The device mounted on target (the top one when mounts are stacked), or None."""
+    found = None
+    for dev, mnt, _ in read_mounts():
+        if _same_path(mnt, target):
+            found = dev
+    return found
+
+
+def umount_fcd( target, attempts=5 ):
+    """Unmount target, also when several mounts are stacked on it. Not being mounted is fine.
+    Raises RuntimeError when target is still mounted afterwards, so the disk is not detached."""
+    for _ in range(attempts):
+        if device_mounted_at(target) is None:
             logger.debug("volume.unmount not_mounted target=%s", target)
-        else:
-            logger.warning("volume.unmount failed target=%s rc=%s stderr=%r", target, r.returncode, _oneline(r.stderr))
-    return r
+            return
+        logger.debug("volume.unmount target=%s", target)
+        r = applyChanges("umount " + shlex.quote(target), quiet=True)
+        if r.returncode != 0 and device_mounted_at(target) is not None:
+            raise RuntimeError(f"Unmounting {target} failed (rc={r.returncode}): {_oneline(r.stderr)}")
+    if os.getenv('PRODUCTION') == "YES!" and device_mounted_at(target) is not None:
+        raise RuntimeError(f"{target} is still mounted after {attempts} unmounts")
 
 def rescan_disk(unit_number: int):
     """Trigger SCSI bus and device rescan for the given unit number."""
@@ -697,6 +759,15 @@ def mount_fcd( disk, target, fs_type=None, mount_flags=None, name=None ):
     logger.debug("volume.mount device=%s target=%s fs=%s mount_flags=%s", disk, target, fs_type, mount_flags)
     device_path = _normalize_device_path(disk)
     os.makedirs( target, exist_ok=True )
+
+    # NodePublishVolume must be idempotent: a repeated call for a target that already has
+    # this device mounted succeeds without mounting it a second time.
+    current = device_mounted_at(target)
+    if current is not None:
+        if _same_path(current, device_path):
+            logger.info("volume.mount already_mounted device=%s target=%s", device_path, target)
+            return
+        raise ValueError(f"Target {target} already has another device mounted ({current}); expected {device_path}")
 
     existing_fs = get_filesystem_type(device_path)
     if existing_fs:
@@ -722,7 +793,7 @@ def mount_fcd( disk, target, fs_type=None, mount_flags=None, name=None ):
 
     mount_cmd.extend(["-t", resolved_fs, device_path, target])
 
-    result = applyChanges(" ".join(mount_cmd))
+    result = applyChanges(" ".join(shlex.quote(part) for part in mount_cmd))
 
     if result.returncode != 0:
         raise Exception(f"Mounting {device_path} on {target} failed (rc={result.returncode}): {_oneline(result.stderr)}")
@@ -764,6 +835,14 @@ def remove_fcd_from_vm(vm, vdisk, datastore):
         WaitForTask(vm.ReconfigVM_Task(spec=spec))
 
     logger.info("volume.detach vm=%s unit=%s backing=%s", vm.name, found.unitNumber, vdisk.config.backing.filePath)
-    
+
     return True
+
+
+def attached_unit(vm, vdisk):
+    """SCSI unit number of vdisk on vm, or None when it is not attached."""
+    for dev in vm.config.hardware.device:
+        if getattr(dev.backing, 'fileName', None) == vdisk.config.backing.filePath:
+            return int(dev.unitNumber)
+    return None
    

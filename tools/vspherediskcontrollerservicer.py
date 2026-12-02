@@ -143,10 +143,20 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
     @tools.errors.handle_vcenter_errors
     @tools.concurrency.serialized
     def CreateVolume(self, request, context):
-        logger.info("volume.create volume=%s required=%s limit=%s (size used: limit)", request.name,
-                    tools.logutil.format_bytes(request.capacity_range.required_bytes), tools.logutil.format_bytes(request.capacity_range.limit_bytes))
+        required = int(request.capacity_range.required_bytes)
+        limit = int(request.capacity_range.limit_bytes)
+        # Use the limit when given (as before, so existing jobs keep their size), else the
+        # required size. Nomad sends capacity_min as required and capacity_max as limit.
+        size = limit or required
+        logger.info("volume.create volume=%s required=%s limit=%s size=%s", request.name,
+                    tools.logutil.format_bytes(required), tools.logutil.format_bytes(limit), tools.logutil.format_bytes(size))
         logger.debug("volume.create request=%s", tools.logutil.redact_request(request))
-        size=request.capacity_range.limit_bytes
+        if required < 0 or limit < 0:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "capacity_range values must be non-negative")
+        if required and limit and limit < required:
+            context.abort(grpc.StatusCode.OUT_OF_RANGE, f"limit_bytes ({limit}) is smaller than required_bytes ({required})")
+        if size == 0:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "A volume size is required: set capacity_min and/or capacity_max")
 
         params = {k.lower(): v for k, v in request.parameters.items()}
         datastore_name = params.get("vmware_datastore") or params.get("datastore")

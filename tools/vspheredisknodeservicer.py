@@ -54,12 +54,20 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
         volume_ctx = _lower_volume_context(request)
         datastore_name = volume_ctx.get("vmware_datastore")
 
-        obj = tools.diskmanager.DiskManager(datastore_name=datastore_name)
         try:
+            # Unmount before anything that needs vCenter: the task is stopping, so the
+            # mount must go even when vCenter is down or the volume no longer exists.
+            tools.disks.umount_fcd( request.target_path )
+            obj = tools.diskmanager.DiskManager(datastore_name=datastore_name)
             obj.umountDisk( request.volume_id, request.target_path )
         except FileNotFoundError:
-            logger.info("volume.unpublish already_gone volume=%s (not found on any datastore; nothing unmounted or detached)", request.volume_id)
+            logger.info("volume.unpublish already_gone volume=%s (not found on any datastore; target unmounted, nothing to detach)", request.volume_id)
             tools.metrics.track_idempotent_operation('unpublish', 'already_detached')
+        except tools.errors.VCenterConnectionError:
+            raise
+        except Exception as exc:
+            logger.debug("volume.unpublish failed volume=%s", request.volume_id, exc_info=True)
+            context.abort(grpc.StatusCode.INTERNAL, f"Failed to unpublish volume: {exc}")
         tools.metrics.track_volume_operation('unpublish', status='success')
         return csi_pb2.NodeUnpublishVolumeResponse()
         

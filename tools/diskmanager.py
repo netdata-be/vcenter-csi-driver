@@ -9,7 +9,7 @@ import math
 import threading
 import time
 
-from tools.disks import create_disk, remove_disk,remove_fcd_from_vm,prepare_disk,get_obj,find_disk,add_fcd_to_vm,getDeviceName,mount_fcd,umount_fcd
+from tools.disks import create_disk, remove_disk,remove_fcd_from_vm,prepare_disk,get_obj,find_disk,add_fcd_to_vm,getDeviceName,mount_fcd,umount_fcd,attached_unit,mount_targets_of
 import tools.metrics
 from tools.errors import VCenterConnectionError
 
@@ -208,12 +208,14 @@ class DiskManager():
 
     def _get_datastore(self, datastore_name):
         logger.debug("datastore.lookup datastore=%s", datastore_name)
-        available = self._available_datastores_str()
         if not datastore_name:
+            available = self._available_datastores_str()
             raise ValueError(f"Datastore '<unspecified>' not found. Available datastores: {available}")
         try:
             datastore = get_obj(self.content, [vim.Datastore], datastore_name)
-        except Exception as exc:
+        except RuntimeError as exc:
+            # Listing all datastores is only needed for the error message.
+            available = self._available_datastores_str()
             logger.error("datastore.not_found datastore=%s available=%s error=%s", datastore_name, available, exc)
             raise ValueError(f"Datastore '{datastore_name}' not found. Available datastores: {available}") from exc
         self.datastore_name = getattr(datastore, 'name', datastore_name)
@@ -374,10 +376,22 @@ class DiskManager():
 
     @tools.metrics.track_disk_operation('unmount')
     def umountDisk(self, name, target):
+        # Unmount first: it needs no vCenter, and must also happen when the volume no longer
+        # exists. Raises when target stays mounted, so a mounted disk is never detached.
+        umount_fcd( target )
+        datastore, disk = self._ensure_datastore_for_volume(name)  # FileNotFoundError if gone
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
-        datastore, disk = self._ensure_datastore_for_volume(name)
-        umount_fcd( target )
-        umount_fcd( target )
+
+        # The same volume can be published to several targets on this node (one per
+        # allocation). Only detach when this was the last mount of the disk.
+        unit = attached_unit(vm, disk)
+        if unit is not None:
+            device = "/dev/" + getDeviceName(unit)
+            still_mounted = mount_targets_of(device)
+            if still_mounted:
+                logger.info("volume.detach skip volume=%s device=%s reason=still_mounted_at %s",
+                            name, device, ",".join(still_mounted))
+                return
         remove_fcd_from_vm( vm, disk, datastore )
 
 

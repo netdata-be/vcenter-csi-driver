@@ -26,11 +26,17 @@ def _normalize_device_path(dev):
     return dev if dev.startswith("/dev/") else f"/dev/{dev}"
 
 
+_SUPPORTED_FS = ("ext4", "xfs", "btrfs", "gfs2")
+_MULTI_WRITER_FS = ("gfs2",)
+
 def _resolve_fs_type(fs_type):
     resolved = (fs_type or os.getenv("FS_TYPE") or "ext4").lower()
-    if resolved not in ("ext4", "xfs", "btrfs"):
-        raise ValueError(f"Unsupported filesystem type '{resolved}'. Only ext4, xfs, and btrfs are supported.")
+    if resolved not in _SUPPORTED_FS:
+        raise ValueError(f"Unsupported filesystem type '{resolved}'. Supported: {', '.join(_SUPPORTED_FS)}.")
     return resolved
+
+def _supports_multi_writer(fs_type):
+    return fs_type in _MULTI_WRITER_FS
 
 
 def get_filesystem_type(dev: str):
@@ -46,20 +52,19 @@ def has_filesystem(dev: str) -> bool:
     return get_filesystem_type(dev) is not None
 
 def grow_filesystem(device: str, mount_path: str, fs_type: str, mounted: bool = True):
-    """Grow the filesystem on the given device. If mounted=False and fs_type is xfs, skip gracefully."""
+    """Grow the filesystem on the given device. If mounted=False and fs_type requires mount, skip gracefully."""
     device_path = _normalize_device_path(device)
     resolved_fs = _resolve_fs_type(fs_type)
-    if resolved_fs == "xfs" and not mounted:
-        logger.info("fs.grow skip device=%s fs=%s reason=not_mounted", device_path, resolved_fs)
-        return applyChanges("true")
-    if resolved_fs == "btrfs" and not mounted:
-        logger.info("fs.grow skip device=%s fs=%s reason=btrfs_requires_mount", device_path, resolved_fs)
+    if resolved_fs in ("xfs", "btrfs", "gfs2") and not mounted:
+        logger.info("fs.grow skip device=%s fs=%s reason=requires_mount", device_path, resolved_fs)
         return applyChanges("true")
 
     if resolved_fs == "xfs":
         cmd = f"xfs_growfs {mount_path}"
     elif resolved_fs == "btrfs":
         cmd = f"btrfs filesystem resize max {mount_path}"
+    elif resolved_fs == "gfs2":
+        cmd = f"gfs2_grow {mount_path}"
     else:
         cmd = f"resize2fs {device_path}"
     logger.info("fs.grow start device=%s fs=%s mounted=%s target=%s", device_path, resolved_fs, mounted, mount_path)
@@ -204,7 +209,7 @@ def formatDisk(disk, fs_type=None):
     if has_filesystem(device_path):
         logger.info("disk.format skip device=%s reason=has_filesystem", device_path)
         return
-    
+
     logger.info("disk.format start device=%s fs=%s", device_path, resolved_fs)
     match resolved_fs:
         case 'ext4':
@@ -213,8 +218,13 @@ def formatDisk(disk, fs_type=None):
             r = applyChanges('mkfs.xfs ' + device_path)
         case 'btrfs':
             r = applyChanges('mkfs.btrfs ' + device_path)
+        case 'gfs2':
+            cluster = os.getenv('GFS2_CLUSTER_NAME', 'nomad')
+            journals = os.getenv('GFS2_JOURNALS', '4')
+            fs_name = name or os.path.basename(device_path)
+            r = applyChanges(f'mkfs.gfs2 -p lock_dlm -t {cluster}:{fs_name} -j {journals} -O {device_path}')
     if r.returncode != 0:
-        raise Exception("Failed to format disk :" + r.stderr.decode() )
+        raise Exception("Failed to format disk :" + r.stderr.decode())
     logger.info("disk.format complete device=%s", device_path)
 
 def getDeviceName( diskUnit ):
@@ -330,7 +340,7 @@ def rescan_disk(unit_number: int):
     applyChanges('echo "- - -" > /sys/class/scsi_host/host1/scan' )
     applyChanges('echo "1" > /sys/class/block/'+getDeviceName(unit_number)+'/device/rescan')
 
-def mount_fcd( disk, target, fs_type=None, mount_flags=None ):
+def mount_fcd( disk, target, fs_type=None, mount_flags=None, name=None ):
     logger.info("vm.disk.mount device=%s target=%s fs=%s mount_flags=%s", disk, target, fs_type, mount_flags)
     device_path = _normalize_device_path(disk)
     os.makedirs( target, exist_ok=True )
@@ -346,7 +356,7 @@ def mount_fcd( disk, target, fs_type=None, mount_flags=None ):
             resolved_fs = _resolve_fs_type(existing_fs)
     else:
         resolved_fs = _resolve_fs_type(fs_type)
-        formatDisk(device_path, resolved_fs)
+        formatDisk(device_path, resolved_fs, name=name)
 
     mount_cmd = ["mount"]
     mount_opts = list(mount_flags or [])

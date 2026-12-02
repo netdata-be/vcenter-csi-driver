@@ -248,7 +248,7 @@ class DiskManager():
         if disk is None:
             raise FileNotFoundError(f"Volume '{name}' not found on any datastore")
         unit_number = add_fcd_to_vm( vm, disk, datastore, multi_writer=multi_writer )
-        mount_fcd( '/dev/'+ getDeviceName(unit_number), target, fs_type=fs_type, mount_flags=mount_flags )
+        mount_fcd( '/dev/'+ getDeviceName(unit_number), target, fs_type=fs_type, mount_flags=mount_flags, name=name )
         logger.info("diskmanager.mount complete host=%s volume=%s target=%s device=/dev/%s", self.hostname, name, target, getDeviceName(unit_number))
 
     @tools.metrics.track_disk_operation('unmount')

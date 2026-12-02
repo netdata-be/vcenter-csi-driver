@@ -70,8 +70,13 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
 
         multi_writer = request.volume_capability.access_mode.mode == csi_pb2.VolumeCapability.AccessMode.MULTI_NODE_MULTI_WRITER
-        if multi_writer and resolved_fs != "xfs":
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "MULTI_NODE_MULTI_WRITER requires fs_type=xfs")
+        if multi_writer and not tools.disks._supports_multi_writer(resolved_fs):
+            context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                f"MULTI_NODE_MULTI_WRITER requires a cluster filesystem. "
+                f"Requested '{resolved_fs}' does not support concurrent multi-node writes. "
+                f"Use fs_type=gfs2."
+            )
 
         fs_type = fs_input or resolved_fs
         mount_flags = list(request.volume_capability.mount.mount_flags)
@@ -133,7 +138,7 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
             context.abort(grpc.StatusCode.NOT_FOUND, f"Mount point '{mount_path}' not found")
 
         device, fs_type = mount_entry
-        if fs_type not in ("ext4", "xfs", "btrfs"):
+        if fs_type not in tools.disks._SUPPORTED_FS:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"Unsupported filesystem type '{fs_type}' for expansion")
 
         logger.info("node.expand_volume grow volume_id=%s device=%s fs=%s", request.volume_id, device, fs_type)

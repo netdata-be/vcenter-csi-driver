@@ -1,4 +1,4 @@
-from pyVmomi import vim
+from pyVmomi import vim, vmodl
 from pyVim.task import WaitForTask
 
 import logging
@@ -271,32 +271,99 @@ def prepare_disk(vm, datastore, disk, fs_type=None):
     formatDisk( getDeviceName(diskUnit), fs_type )
     remove_fcd_from_vm(vm, disk, datastore)
 
+def _delete_fcd_snapshots(storage, disk_id, datastore, name, ds_name):
+    """Delete all snapshots on an FCD. Raises if any snapshot cannot be removed."""
+    try:
+        snapshot_info = storage.RetrieveSnapshotInfo(id=disk_id, datastore=datastore)
+        snapshots = getattr(snapshot_info, 'snapshots', None) or []
+    except Exception as exc:
+        logger.warning("disk.remove snapshot_list_failed name=%s datastore=%s error=%s", name, ds_name, exc)
+        return
+
+    if not snapshots:
+        logger.info("disk.remove snapshot_check name=%s datastore=%s snapshots=0", name, ds_name)
+        return
+
+    for snap in snapshots:
+        snap_id = snap.id
+        logger.info("disk.remove delete_snapshot name=%s datastore=%s snapshot=%s", name, ds_name, snap_id.id)
+        try:
+            task = storage.DeleteSnapshot_Task(id=disk_id, datastore=datastore, snapshotId=snap_id)
+            with tools.metrics.track_vcenter_task('snapshot_delete'):
+                WaitForTask(task)
+            logger.info("disk.remove snapshot_deleted name=%s datastore=%s snapshot=%s", name, ds_name, snap_id.id)
+        except Exception as exc:
+            raise RuntimeError(
+                f"Cannot delete volume '{name}': failed to remove FCD snapshot '{snap_id.id}' "
+                f"(likely left by a backup tool). "
+                f"Delete it manually with: govc disk.snapshot.rm -id {disk_id.id} {snap_id.id}"
+            ) from exc
+
+
 def remove_disk( content,storage,datastore, name):
     disk = find_disk(content,storage,datastore,name, True)
 
-    if disk == None : 
+    if disk == None :
         ds_name = getattr(datastore, 'name', datastore)
         logger.info("disk.remove already_deleted name=%s datastore=%s", name, ds_name)
         return
     ds_name = getattr(datastore, 'name', datastore)
     logger.info("disk.remove start name=%s datastore=%s", name, ds_name)
-    try:
-        task = storage.DeleteVStorageObject_Task(id=disk,datastore=datastore )
-        logger.info("disk.remove submitted name=%s datastore=%s", name, ds_name)
-        WaitForTask(task)
-    except vim.fault.NoPermission as exc:
-        # Some environments report NoPermission even if the object disappears.
-        # If the disk is already gone after the call, treat it as success.
-        if find_disk(content, storage, datastore, name, True) is None:
-            logger.warning("disk.remove permission warning but disk absent name=%s datastore=%s", name, ds_name)
+    _delete_fcd_snapshots(storage, disk, datastore, name, ds_name)
+    _cbt_cleared = False
+    for _attempt in range(2):
+        try:
+            task = storage.DeleteVStorageObject_Task(id=disk, datastore=datastore)
+            logger.info("disk.remove submitted name=%s datastore=%s attempt=%d", name, ds_name, _attempt + 1)
+            with tools.metrics.track_vcenter_task('disk_delete'):
+                WaitForTask(task)
             return
-        raise PermissionError(f"Permission denied deleting volume '{name}': {exc.msg or 'NoPermission'}") from exc
-    except Exception as exc:
-        # If the disk is now gone, treat as a successful, idempotent delete.
-        if find_disk(content, storage, datastore, name, True) is None:
-            logger.warning("disk.remove exception but disk absent name=%s datastore=%s error=%s", name, ds_name, exc)
-            return
-        raise
+        except vim.fault.NoPermission as exc:
+            if find_disk(content, storage, datastore, name, True) is None:
+                logger.warning("disk.remove permission warning but disk absent name=%s datastore=%s", name, ds_name)
+                return
+            raise PermissionError(
+                f"Permission denied deleting volume '{name}'. "
+                f"vSphere reported no snapshots via the API, but a stale .vmfd file on the datastore "
+                f"may be blocking deletion (common after a failed backup job). "
+                f"Check the datastore browser for '{name}' and remove any .vmfd files manually, "
+                f"or run: vmkfstools -D <path>.vmfd on the ESXi host to inspect the lock."
+            ) from exc
+        except vmodl.fault.SystemError as exc:
+            reason = getattr(exc, 'reason', '') or ''
+            if not _cbt_cleared and 'change tracking' in reason.lower():
+                logger.warning(
+                    "disk.remove cbt_error name=%s datastore=%s reason=%s — clearing CBT and retrying",
+                    name, ds_name, reason,
+                )
+                try:
+                    storage.ClearVStorageObjectControlFlags(
+                        id=disk,
+                        datastore=datastore,
+                        controlFlags=[vim.vslm.VStorageObjectControlFlag.enableChangedBlockTracking],
+                    )
+                    _cbt_cleared = True
+                    continue
+                except Exception as clear_exc:
+                    logger.error(
+                        "disk.remove cbt_clear_failed name=%s datastore=%s error=%s",
+                        name, ds_name, clear_exc,
+                    )
+                    raise RuntimeError(
+                        f"Cannot delete volume '{name}': the disk has a broken Change Block Tracking state "
+                        f"and clearing CBT failed ({clear_exc}). "
+                        f"SSH into the ESXi host owning the datastore '{ds_name}' and remove the stale "
+                        f".ctk.vmdk file alongside the VMDK manually, then retry."
+                    ) from exc
+            if find_disk(content, storage, datastore, name, True) is None:
+                logger.warning("disk.remove system_error but disk absent name=%s datastore=%s", name, ds_name)
+                return
+            raise
+        except Exception as exc:
+            if find_disk(content, storage, datastore, name, True) is None:
+                logger.warning("disk.remove exception but disk absent name=%s datastore=%s error=%s", name, ds_name, exc)
+                return
+            raise
 
 def create_disk( service_instance, content, vmware_folder, storage, datastore, name, size, provisioning_type="eagerZeroedThick"):
 
@@ -322,11 +389,20 @@ def create_disk( service_instance, content, vmware_folder, storage, datastore, n
     storage = content.vStorageObjectManager
     task = storage.CreateDisk_Task(spec)
 
-    WaitForTask(task)
+    with tools.metrics.track_vcenter_task('disk_create'):
+        WaitForTask(task)
 
-    return find_disk(content,storage,datastore,name)
+    disk = find_disk(content, storage, datastore, name)
+    if disk is not None:
+        logger.info("disk.create disable_cbt name=%s", name)
+        storage.ClearVStorageObjectControlFlags(
+            id=disk.config.id,
+            datastore=datastore,
+            controlFlags=[vim.vslm.VStorageObjectControlFlag.enableChangedBlockTracking],
+        )
+    return disk
 
-def formatDisk(disk, fs_type=None):
+def formatDisk(disk, fs_type=None, name=None):
     device_path = _normalize_device_path(disk)
     resolved_fs = _resolve_fs_type(fs_type)
     if has_filesystem(device_path):

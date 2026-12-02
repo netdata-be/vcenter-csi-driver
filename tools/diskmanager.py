@@ -57,18 +57,40 @@ _probe_future = None
 _probe_lock = threading.Lock()
 
 
+def _login_hints(user, password):
+    """Likely causes of a failed login, derived from the credentials without revealing the password."""
+    hints = []
+    if not user:
+        hints.append("VMWARE_USERNAME is empty")
+    elif "@" not in user and "\\" not in user:
+        hints.append("user name has no domain (try user@domain)")
+    elif user != user.strip():
+        hints.append("user name has leading/trailing whitespace")
+    if not password:
+        hints.append("VMWARE_PASSWORD is empty")
+    elif password != password.strip():
+        hints.append("password has leading/trailing whitespace")
+    hints.append(
+        "vCenter returns this same error for a locked account or an expired password; "
+        "check the vCenter SSO logs"
+    )
+    return "Hints: " + "; ".join(hints) + "."
+
+
 def _connect():
     host = os.getenv('VMWARE_HOST')
+    user = os.getenv('VMWARE_USERNAME', '')
+    password = os.getenv('VMWARE_PASSWORD', '')
     logger.info("vcenter.connect host=%s", host)
     connect_start = time.time()
     try:
         service_instance = SmartConnect( host=host,
-            user=os.getenv('VMWARE_USERNAME'),
-            pwd=os.getenv('VMWARE_PASSWORD'),
+            user=user,
+            pwd=password,
             disableSslCertValidation=os.getenv('INSECURE_CERTIFICATE') )
     except vim.fault.InvalidLogin as exc:
         raise VCenterConnectionError(
-            f"vCenter login failed for host={host} user={os.getenv('VMWARE_USERNAME')}: {exc.msg}",
+            f"vCenter login failed for host={host} user={user}: {exc.msg} {_login_hints(user, password)}",
             grpc.StatusCode.FAILED_PRECONDITION,
         ) from None
     except OSError as exc:

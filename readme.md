@@ -104,6 +104,12 @@ Control logging verbosity with `LOG_LEVEL`. Supported values are standard Python
 LOG_LEVEL=DEBUG
 ```
 
+On SIGTERM or SIGINT the driver stops accepting RPCs and gives running ones `SHUTDOWN_GRACE_PERIOD` seconds (default `4`) to finish before it exits. Keep it below the Nomad `kill_timeout` (default 5s), otherwise Nomad kills the driver first.
+
+```
+SHUTDOWN_GRACE_PERIOD=4
+```
+
 Set `LOG_FORMAT=json` to log one JSON object per line (`time`, `level`, `logger`, `event`, `message`) instead of plain text. Default: `text`.
 
 ```

@@ -11,7 +11,8 @@ import tools.logutil
 import json
 import time
 
-import os 
+import os
+import signal
 import sys
 
 import grpc
@@ -172,5 +173,19 @@ if __name__ == '__main__':
     monolith.start()
     logger.info("server.started endpoint=%s", endpoint)
     start_status_logger(float(os.getenv("STATUS_LOG_INTERVAL", "900")))
+
+    # As PID 1 in a container, Python ignores SIGTERM unless a handler is installed, so
+    # Docker/Nomad would wait for their timeout and then SIGKILL. Stop cleanly instead:
+    # refuse new RPCs and give running ones SHUTDOWN_GRACE_PERIOD seconds to finish.
+    grace = float(os.getenv("SHUTDOWN_GRACE_PERIOD", "4"))
+
+    def _shutdown(signum, frame):
+        logger.info("server.stopping signal=%s grace=%.0fs (running RPCs may finish, new ones are refused)",
+                    signal.Signals(signum).name, grace)
+        monolith.stop(grace)
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+
     monolith.wait_for_termination()
     logger.info("server.stopped endpoint=%s", endpoint)

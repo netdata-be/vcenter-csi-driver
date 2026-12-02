@@ -80,10 +80,16 @@ Use this variable to allow insecure certificates
 INSECURE_CERTIFICATE=1
 ```
 
-Maximum time in seconds the CSI `Probe` (and the `/health` endpoint) waits for vCenter before reporting it as unavailable. Keep it below the probe timeout of the orchestrator. Defaults to `5`.
+Maximum time in seconds the CSI `Probe` (and the `/health` endpoint) waits for vCenter before reporting it as unavailable. Keep it below the probe timeout of the orchestrator. Defaults to `2`.
 
 ```
-VCENTER_PROBE_TIMEOUT=5
+VCENTER_PROBE_TIMEOUT=2
+```
+
+After a failed vCenter login (wrong user name or password) the driver does not try to log in again for this many seconds and returns the cached error instead, so it doesn't lock the account. Defaults to `60`.
+
+```
+VCENTER_LOGIN_RETRY_INTERVAL=60
 ```
 
 Control logging verbosity with `LOG_LEVEL`. Supported values are standard Python levels (e.g. `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). If unset, the default is `INFO`. Example:

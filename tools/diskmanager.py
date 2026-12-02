@@ -46,6 +46,11 @@ def applyChanges( changes ):
 _session = None  # (service_instance, content)
 _session_lock = threading.Lock()
 
+# After a failed login, don't try again for a while: every probe (~10s) would
+# otherwise hit vCenter with the wrong password and may lock the account.
+_LOGIN_RETRY_INTERVAL = float(os.getenv('VCENTER_LOGIN_RETRY_INTERVAL', '60'))
+_login_failure = None  # (timestamp, VCenterConnectionError)
+
 # Probe runs the session check in a background thread so it can give up after a timeout.
 _probe_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="vcenter-probe")
 _probe_future = None
@@ -83,14 +88,27 @@ def _session_is_valid(content):
 
 def get_session():
     """Return the shared (service_instance, content), reconnecting only when the session is gone."""
-    global _session
+    global _session, _login_failure
     with _session_lock:
         if _session is not None:
             if _session_is_valid(_session[1]):
                 return _session
             logger.info("vcenter.session expired host=%s; reconnecting", os.getenv('VMWARE_HOST'))
             _session = None
-        _session = _connect()
+        if _login_failure is not None:
+            failed_at, error = _login_failure
+            if time.time() - failed_at < _LOGIN_RETRY_INTERVAL:
+                raise VCenterConnectionError(
+                    f"{error} (not retrying for {_LOGIN_RETRY_INTERVAL:.0f}s to avoid locking the account)",
+                    error.status_code,
+                )
+        try:
+            _session = _connect()
+        except VCenterConnectionError as exc:
+            if exc.status_code == grpc.StatusCode.FAILED_PRECONDITION:  # wrong credentials
+                _login_failure = (time.time(), exc)
+            raise
+        _login_failure = None
         return _session
 
 
@@ -107,6 +125,9 @@ def check_vcenter(timeout):
     try:
         future.result(timeout=timeout)
     except concurrent.futures.TimeoutError:
+        last_failure = _login_failure
+        if last_failure is not None:  # a retry is running; the previous login error is more useful
+            raise VCenterConnectionError(str(last_failure[1]), last_failure[1].status_code) from None
         raise VCenterConnectionError(
             f"vCenter host={os.getenv('VMWARE_HOST')} did not respond within {timeout}s"
         ) from None

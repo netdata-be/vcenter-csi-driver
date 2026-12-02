@@ -8,7 +8,9 @@ import time
 
 from tools.disks import create_disk, remove_disk,remove_fcd_from_vm,prepare_disk,get_obj,find_disk,add_fcd_to_vm,getDeviceName,mount_fcd,umount_fcd
 import tools.metrics
+from tools.errors import VCenterConnectionError
 
+import grpc
 import subprocess
 
 from pyVim.connect import SmartConnect
@@ -44,10 +46,20 @@ class DiskManager():
         self.hostname = os.getenv('VMWARE_HOSTNAME', socket.gethostname() )
         logger.info("diskmanager.init connect host=%s", os.getenv('VMWARE_HOST'))
         _connect_start = time.time()
-        self.service_instance = SmartConnect( host=os.getenv('VMWARE_HOST'),
-            user=os.getenv('VMWARE_USERNAME'),
-            pwd=os.getenv('VMWARE_PASSWORD'),
-            disableSslCertValidation=os.getenv('INSECURE_CERTIFICATE') )
+        try:
+            self.service_instance = SmartConnect( host=os.getenv('VMWARE_HOST'),
+                user=os.getenv('VMWARE_USERNAME'),
+                pwd=os.getenv('VMWARE_PASSWORD'),
+                disableSslCertValidation=os.getenv('INSECURE_CERTIFICATE') )
+        except vim.fault.InvalidLogin as exc:
+            raise VCenterConnectionError(
+                f"vCenter login failed for host={os.getenv('VMWARE_HOST')} user={os.getenv('VMWARE_USERNAME')}: {exc.msg}",
+                grpc.StatusCode.FAILED_PRECONDITION,
+            ) from None
+        except OSError as exc:
+            raise VCenterConnectionError(
+                f"Cannot connect to vCenter host={os.getenv('VMWARE_HOST')}: {exc}"
+            ) from None
         logger.debug("diskmanager.init retrieve_content host=%s", os.getenv('VMWARE_HOST'))
         self.content = self.service_instance.RetrieveContent()
         tools.metrics.vcenter_connection_duration_seconds.observe(time.time() - _connect_start)

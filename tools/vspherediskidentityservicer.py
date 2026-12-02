@@ -1,6 +1,7 @@
 import tools.disks
 import tools.diskmanager
 import tools.metrics
+import tools.errors
 import csi_pb2
 import csi_pb2_grpc
 import logging
@@ -17,6 +18,7 @@ class VSphereDiskIdentityServicer(csi_pb2_grpc.IdentityServicer):
     """Provides methods that implement functionality of route guide server."""
     
     @tools.metrics.track_rpc_call('Identity')
+    @tools.errors.handle_vcenter_errors
     def GetPluginInfo(self, request, context):
         logger.info('identity.get_plugin_info')
         obj = csi_pb2.GetPluginInfoResponse()
@@ -25,6 +27,7 @@ class VSphereDiskIdentityServicer(csi_pb2_grpc.IdentityServicer):
         return obj
     
     @tools.metrics.track_rpc_call('Identity')
+    @tools.errors.handle_vcenter_errors
     def GetPluginCapabilities(self, request, context):
         logger.info('identity.get_plugin_capabilities')
 
@@ -35,6 +38,7 @@ class VSphereDiskIdentityServicer(csi_pb2_grpc.IdentityServicer):
         return response
     
     @tools.metrics.track_rpc_call('Identity')
+    @tools.errors.handle_vcenter_errors
     def Probe(self,request,context):
         logger.debug('identity.probe')
         obj = tools.diskmanager.DiskManager()

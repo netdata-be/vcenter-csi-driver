@@ -56,6 +56,47 @@ _probe_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_na
 _probe_future = None
 _probe_lock = threading.Lock()
 
+# vCenter reachability as seen by the driver. Only changes are logged, not every probe.
+_status = {"state": "unknown", "since": time.time(), "error": None}
+_status_lock = threading.Lock()
+
+
+def format_duration(seconds):
+    seconds = int(seconds)
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m"
+    if minutes:
+        return f"{minutes}m{secs:02d}s"
+    return f"{secs}s"
+
+
+def _set_vcenter_status(ok, error=None):
+    now = time.time()
+    with _status_lock:
+        previous, since, previous_error = _status["state"], _status["since"], _status["error"]
+        tools.metrics.vcenter_up.set(1 if ok else 0)
+        if ok:
+            if previous == "connected":
+                return
+            _status.update(state="connected", since=now, error=None)
+        else:
+            if previous == "unavailable" and previous_error == error:
+                return
+            _status.update(state="unavailable", since=since if previous == "unavailable" else now, error=error)
+    host = os.getenv('VMWARE_HOST')
+    if ok and previous == "unavailable":
+        logger.info("vcenter.restored host=%s after=%s", host, format_duration(now - since))
+    elif not ok:
+        logger.error("vcenter.unavailable host=%s error=%s", host, error)
+
+
+def vcenter_status():
+    """Snapshot of the vCenter status: {'state': 'unknown'|'connected'|'unavailable', 'since': ts, 'error': str|None}."""
+    with _status_lock:
+        return dict(_status)
+
 
 def _login_hints(user, password):
     """Likely causes of a failed login, derived from the credentials without revealing the password."""
@@ -81,7 +122,7 @@ def _connect():
     host = os.getenv('VMWARE_HOST')
     user = os.getenv('VMWARE_USERNAME', '')
     password = os.getenv('VMWARE_PASSWORD', '')
-    logger.info("vcenter.connect host=%s", host)
+    logger.debug("vcenter.connect host=%s", host)
     connect_start = time.time()
     try:
         service_instance = SmartConnect( host=host,
@@ -96,7 +137,10 @@ def _connect():
     except OSError as exc:
         raise VCenterConnectionError(f"Cannot connect to vCenter host={host}: {exc}") from None
     content = service_instance.RetrieveContent()
-    tools.metrics.vcenter_connection_duration_seconds.observe(time.time() - connect_start)
+    duration = time.time() - connect_start
+    tools.metrics.vcenter_connection_duration_seconds.observe(duration)
+    logger.info("vcenter.connected host=%s user=%s version=\"%s\" duration=%.1fs",
+                host, user, getattr(getattr(content, 'about', None), 'fullName', 'unknown'), duration)
     return service_instance, content
 
 
@@ -114,12 +158,14 @@ def get_session():
     with _session_lock:
         if _session is not None:
             if _session_is_valid(_session[1]):
+                _set_vcenter_status(True)
                 return _session
             logger.info("vcenter.session expired host=%s; reconnecting", os.getenv('VMWARE_HOST'))
             _session = None
         if _login_failure is not None:
             failed_at, error = _login_failure
             if time.time() - failed_at < _LOGIN_RETRY_INTERVAL:
+                _set_vcenter_status(False, str(error))
                 raise VCenterConnectionError(
                     f"{error} (not retrying for {_LOGIN_RETRY_INTERVAL:.0f}s to avoid locking the account)",
                     error.status_code,
@@ -129,8 +175,10 @@ def get_session():
         except VCenterConnectionError as exc:
             if exc.status_code == grpc.StatusCode.FAILED_PRECONDITION:  # wrong credentials
                 _login_failure = (time.time(), exc)
+            _set_vcenter_status(False, str(exc))
             raise
         _login_failure = None
+        _set_vcenter_status(True)
         return _session
 
 
@@ -150,9 +198,9 @@ def check_vcenter(timeout):
         last_failure = _login_failure
         if last_failure is not None:  # a retry is running; the previous login error is more useful
             raise VCenterConnectionError(str(last_failure[1]), last_failure[1].status_code) from None
-        raise VCenterConnectionError(
-            f"vCenter host={os.getenv('VMWARE_HOST')} did not respond within {timeout}s"
-        ) from None
+        message = f"vCenter host={os.getenv('VMWARE_HOST')} did not respond within {timeout}s"
+        _set_vcenter_status(False, message)
+        raise VCenterConnectionError(message) from None
 
 
 class DiskManager():

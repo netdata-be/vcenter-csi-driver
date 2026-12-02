@@ -33,9 +33,10 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
     def NodeGetInfo( self, request, context ):
         response = csi_pb2.NodeGetInfoResponse()
         response.node_id = os.getenv('VMWARE_HOSTNAME', socket.gethostname())
-        logger.info("node.get_info node_id=%s", response.node_id)
         response.max_volumes_per_node = 15
         tools.metrics.set_node_max_volumes(15)
+        logger.info("node.get_info the CO registers this node: node_id=%s (the vCenter VM name volumes are attached to), "
+                    "max_volumes_per_node=%s", response.node_id, response.max_volumes_per_node)
 
         return response
 
@@ -125,15 +126,15 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
     @tools.errors.handle_vcenter_errors
     @tools.concurrency.serialized
     def NodeGetCapabilities(self, request, context):
-
-        logger.info("node.get_capabilities")
-
         response = csi_pb2.NodeGetCapabilitiesResponse()
 
         capability_rpc = csi_pb2.NodeServiceCapability.RPC(type=3)
         capability = csi_pb2.NodeServiceCapability(rpc=capability_rpc)
         response.capabilities.append(capability)
 
+        names = [csi_pb2.NodeServiceCapability.RPC.Type.Name(c.rpc.type) for c in response.capabilities]
+        logger.debug("node.get_capabilities the CO asks which node operations this plugin supports "
+                     "(Nomad repeats this every ~30s); answered: %s", ", ".join(names))
         return response
 
     @tools.metrics.track_rpc_call('Node')

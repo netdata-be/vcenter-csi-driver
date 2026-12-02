@@ -92,6 +92,12 @@ After a failed vCenter login (wrong user name or password) the driver does not t
 VCENTER_LOGIN_RETRY_INTERVAL=60
 ```
 
+Interval in seconds of the status line in the log (vCenter state and the number of successful/failed volume RPCs since the previous line). `0` disables it. Defaults to `900` (15 minutes). vCenter changes are logged immediately as `vcenter.connected`, `vcenter.unavailable` and `vcenter.restored`; the `csi_driver_vcenter_up` metric shows the same state.
+
+```
+STATUS_LOG_INTERVAL=900
+```
+
 Control logging verbosity with `LOG_LEVEL`. Supported values are standard Python levels (e.g. `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). If unset, the default is `INFO`. Example:
 
 ```

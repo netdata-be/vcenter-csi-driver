@@ -3,10 +3,12 @@ from concurrent import futures
 import tools.vspheredisknodeservicer
 import tools.vspherediskcontrollerservicer
 import tools.vspherediskidentityservicer
+import tools.diskmanager
 import tools.metrics
 
 import logging
 import json
+import time
 
 import os 
 import sys
@@ -102,6 +104,38 @@ def start_metrics_server(port=8000, identity_servicer=None):
     return server
 
 
+def log_status(interval):
+    """Log one status line: vCenter state and volume RPCs since the previous line."""
+    status = tools.diskmanager.vcenter_status()
+    rpcs = tools.metrics.take_rpc_summary()
+    duration = tools.diskmanager.format_duration(time.time() - status["since"])
+    line = (
+        f"status vcenter={status['state']} for={duration} "
+        f"volume_rpcs_ok={rpcs['ok']} volume_rpcs_failed={rpcs['failed']} "
+        f"published_since_start={tools.metrics.published_volume_count()} "
+        f"period={tools.diskmanager.format_duration(interval)}"
+    )
+    if status["error"]:
+        line += f" error={status['error']}"
+    logger.info(line)
+
+
+def start_status_logger(interval):
+    """Log a status line every `interval` seconds as a heartbeat (0 disables it)."""
+    if interval <= 0:
+        return
+
+    def loop():
+        while True:
+            time.sleep(interval)
+            try:
+                log_status(interval)
+            except Exception as exc:
+                logger.warning("status.log_failed error=%s", exc)
+
+    threading.Thread(target=loop, daemon=True, name="status-logger").start()
+
+
 if __name__ == '__main__':
     endpoint = os.environ.get('CSI_ENDPOINT','unix:csi.sock' )
     node_enabled = os.getenv("CSI_NODE", "1")
@@ -139,5 +173,6 @@ if __name__ == '__main__':
     monolith.add_insecure_port( endpoint )
     monolith.start()
     logger.info("server.started endpoint=%s", endpoint)
+    start_status_logger(float(os.getenv("STATUS_LOG_INTERVAL", "900")))
     monolith.wait_for_termination()
     logger.info("server.stopped endpoint=%s", endpoint)

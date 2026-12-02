@@ -148,6 +148,42 @@ volume_provisioned_size_bytes = Histogram(
 )
 
 
+vcenter_up = Gauge(
+    'csi_driver_vcenter_up',
+    'Whether the driver has a valid vCenter session (1) or not (0)',
+    registry=REGISTRY,
+)
+
+# Calls the CO makes all the time; left out of the periodic status summary.
+ROUTINE_RPCS = {
+    "Probe", "GetPluginInfo", "GetPluginCapabilities",
+    "NodeGetInfo", "NodeGetCapabilities", "ControllerGetCapabilities",
+}
+_rpc_summary = {"ok": 0, "failed": 0}
+_rpc_summary_lock = threading.Lock()
+
+
+def _count_rpc(method_name, ok):
+    if method_name in ROUTINE_RPCS:
+        return
+    with _rpc_summary_lock:
+        _rpc_summary["ok" if ok else "failed"] += 1
+
+
+def take_rpc_summary():
+    """Return {'ok': n, 'failed': n} for non-routine RPCs since the previous call, and reset."""
+    with _rpc_summary_lock:
+        summary = dict(_rpc_summary)
+        _rpc_summary["ok"] = _rpc_summary["failed"] = 0
+    return summary
+
+
+def published_volume_count():
+    """Volumes published on this node since the driver started (not persisted across restarts)."""
+    with _active_volumes_lock:
+        return _active_volumes_count
+
+
 def track_rpc_call(service_name):
     """Decorator to track RPC call metrics."""
     def decorator(func):
@@ -169,12 +205,14 @@ def track_rpc_call(service_name):
                 last_successful_operation_timestamp.labels(
                     operation=f"{service_name}.{method_name}"
                 ).set(time.time())
-                
+                _count_rpc(method_name, ok=True)
+
                 return result
             except Exception as e:
                 status = 'error'
                 error_code = getattr(e, 'code', type(e).__name__)
-                
+                _count_rpc(method_name, ok=False)
+
                 rpc_calls_total.labels(
                     service=service_name,
                     method=method_name,

@@ -23,8 +23,6 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
     @tools.errors.handle_vcenter_errors
     @tools.concurrency.serialized
     def ControllerGetCapabilities( self,request,context):
-        logger.info("controller.get_capabilities")
-
         response = csi_pb2.ControllerGetCapabilitiesResponse()
 
         # Only advertise capabilities that are actually implemented; publish/unpublish is node-only.
@@ -33,6 +31,9 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
             capability = csi_pb2.ControllerServiceCapability(rpc=capability_rpc)
             response.capabilities.append(capability)
 
+        names = [csi_pb2.ControllerServiceCapability.RPC.Type.Name(c.rpc.type) for c in response.capabilities]
+        logger.debug("controller.get_capabilities the CO asks which controller operations this plugin supports "
+                     "(Nomad repeats this every ~30s); answered: %s", ", ".join(names))
         return response
     
     @tools.metrics.track_rpc_call('Controller')

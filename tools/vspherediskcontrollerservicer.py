@@ -30,7 +30,7 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
             response.capabilities.append(capability)
 
         names = [csi_pb2.ControllerServiceCapability.RPC.Type.Name(c.rpc.type) for c in response.capabilities]
-        logger.debug("csi.controller_get_capabilities the CO asks which controller operations this plugin supports "
+        logger.debug("csi.controller_get_capabilities Nomad asks which controller operations this plugin supports "
                      "(Nomad repeats this every ~30s); answered: %s", ", ".join(names))
         return response
     

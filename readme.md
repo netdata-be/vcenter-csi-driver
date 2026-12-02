@@ -121,11 +121,11 @@ Every log line starts with an event name followed by `key=value` fields:
 | Prefix | What |
 |---|---|
 | `volume.*` | Volume work: `create`, `delete`, `expand`, `publish`, `unpublish`, `grow` and the steps `attach`, `format`, `mount`, `unmount`, `detach`, `unlock` |
-| `rpc.done` | One line per volume RPC with `result=` (gRPC code), `duration=` and on failure `error=`. Failures from the CO's request (`INVALID_ARGUMENT`, `NOT_FOUND`, ...) are WARNING, other failures ERROR |
+| `rpc.done` | One line per volume RPC with `result=` (gRPC code), `duration=` and on failure `error=`. Failures caused by Nomad's request (`INVALID_ARGUMENT`, `NOT_FOUND`, ...) are WARNING, other failures ERROR |
 | `vcenter.*` | vCenter login and session state |
 | `datastore.*` | Datastore and datacenter lookups |
 | `cmd.*` | Commands run on the node. `cmd.failed` (WARNING) shows the exit code and stderr |
-| `csi.*` | Routine CO calls (probe, capabilities, plugin info), mostly at DEBUG |
+| `csi.*` | Routine calls from Nomad (probe, capabilities, plugin info), mostly at DEBUG |
 | `plugin.*`, `server.*`, `status` | Plugin health, start/stop and the periodic status line |
 
 Request dumps (DEBUG) never contain CSI secrets; their values are replaced by `<redacted>`.

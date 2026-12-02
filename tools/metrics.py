@@ -154,7 +154,7 @@ vcenter_up = Gauge(
     registry=REGISTRY,
 )
 
-# Calls the CO makes all the time; left out of the periodic status summary.
+# Calls Nomad makes all the time; left out of the periodic status summary.
 ROUTINE_RPCS = {
     "Probe", "GetPluginInfo", "GetPluginCapabilities",
     "NodeGetInfo", "NodeGetCapabilities", "ControllerGetCapabilities",
@@ -217,7 +217,7 @@ def _log_rpc_done(service_name, method_name, args, duration, exc=None):
                     service_name, method_name, volume, duration)
     else:
         code, details = _rpc_result(args, exc)
-        # A bad or impossible request from the CO is a warning; anything else is a driver/vCenter error.
+        # A bad or impossible request from Nomad is a warning; anything else is a driver/vCenter error.
         level = logging.WARNING if code in _CALLER_ERRORS else logging.ERROR
         logger.log(level, "rpc.done %s.%s volume=%s result=%s duration=%.1fs error=%s",
                    service_name, method_name, volume, code, duration, details)

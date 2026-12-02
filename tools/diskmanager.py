@@ -370,7 +370,7 @@ class DiskManager():
             raise FileNotFoundError(f"Volume '{name}' not found on any datastore")
         unit_number = add_fcd_to_vm( vm, disk, datastore, multi_writer=multi_writer, content=self.content, grpc_context=grpc_context )
         if unit_number is None:
-            logger.warning("volume.publish cancelled volume=%s vm=%s reason=CO_cancelled_the_request", name, self.hostname)
+            logger.warning("volume.publish cancelled volume=%s vm=%s reason=Nomad_cancelled_the_request", name, self.hostname)
             return
         mount_fcd( '/dev/'+ getDeviceName(unit_number), target, fs_type=fs_type, mount_flags=mount_flags, name=name )
 

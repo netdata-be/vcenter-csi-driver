@@ -600,7 +600,7 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_c
         _cbt_disabled = False
         for attempt in range(_max_retries + 1):
             if grpc_context is not None and not grpc_context.is_active():
-                logger.warning("volume.attach cancelled vm=%s backing=%s attempt=%d reason=CO_cancelled_the_request",
+                logger.warning("volume.attach cancelled vm=%s backing=%s attempt=%d reason=Nomad_cancelled_the_request",
                                vm.name, vdisk.config.backing.filePath, attempt + 1)
                 return None
             task = vm.ReconfigVM_Task(spec=spec)
@@ -623,7 +623,7 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_c
                     logger.warning("volume.attach file_locked vm=%s backing=%s lock_owner=%s attempt=%d/%d retry_in=%.0fs",
                                    vm.name, vdisk.config.backing.filePath, _owner, attempt + 1, _max_retries, _retry_delay)
                     if grpc_context is not None and not grpc_context.is_active():
-                        logger.warning("volume.attach cancelled vm=%s backing=%s reason=CO_cancelled_the_request",
+                        logger.warning("volume.attach cancelled vm=%s backing=%s reason=Nomad_cancelled_the_request",
                                        vm.name, vdisk.config.backing.filePath)
                         return None
                     time.sleep(_retry_delay)

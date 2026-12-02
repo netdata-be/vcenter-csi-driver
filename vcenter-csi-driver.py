@@ -121,7 +121,9 @@ if __name__ == '__main__':
     )
     logger.info("server.start endpoint=%s node_enabled=%s controller_enabled=%s version=%s metrics_port=%s", endpoint, node_enabled, controller_enabled, VERSION, metrics_port)
 
-    monolith = grpc.server(futures.ThreadPoolExecutor(max_workers=1))
+    # Node/Controller RPCs are serialized with tools.concurrency.serialized; the extra
+    # workers only let Identity RPCs (Probe) answer while a disk operation is running.
+    monolith = grpc.server(futures.ThreadPoolExecutor(max_workers=4))
 
     # Create and add identity service first (needed for health checks)
     identity_servicer = tools.vspherediskidentityservicer.VSphereDiskIdentityServicer()

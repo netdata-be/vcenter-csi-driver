@@ -41,8 +41,7 @@ class VSphereDiskIdentityServicer(csi_pb2_grpc.IdentityServicer):
     @tools.errors.handle_vcenter_errors
     def Probe(self,request,context):
         logger.debug('identity.probe')
-        obj = tools.diskmanager.DiskManager()
-        obj.ping()
+        tools.diskmanager.check_vcenter(timeout=float(os.getenv('VCENTER_PROBE_TIMEOUT', '5')))
         response = csi_pb2.ProbeResponse()
         response.ready.value = True
         return response

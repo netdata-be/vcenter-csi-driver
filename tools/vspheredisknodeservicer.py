@@ -2,6 +2,7 @@ import tools.disks
 import tools.diskmanager
 import tools.metrics
 import tools.errors
+import tools.concurrency
 import csi_pb2
 import csi_pb2_grpc
 import grpc
@@ -28,6 +29,7 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
     
     @tools.metrics.track_rpc_call('Node')
     @tools.errors.handle_vcenter_errors
+    @tools.concurrency.serialized
     def NodeGetInfo( self, request, context ):
         response = csi_pb2.NodeGetInfoResponse()
         response.node_id = os.getenv('VMWARE_HOSTNAME', socket.gethostname())
@@ -39,6 +41,7 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
 
     @tools.metrics.track_rpc_call('Node')
     @tools.errors.handle_vcenter_errors
+    @tools.concurrency.serialized
     def NodeUnpublishVolume( self, request, context):
         logger.info("node.unpublish_volume volume_id=%s target=%s", request.volume_id, request.target_path)
         logger.debug("node.unpublish_volume.request %s", request)
@@ -56,6 +59,7 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
         
     @tools.metrics.track_rpc_call('Node')
     @tools.errors.handle_vcenter_errors
+    @tools.concurrency.serialized
     def NodePublishVolume( self, request, context):
         logger.info("node.publish_volume volume_id=%s target=%s", request.volume_id, request.target_path)
         logger.debug("node.publish_volume.request %s", request)
@@ -119,6 +123,7 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
     
     @tools.metrics.track_rpc_call('Node')
     @tools.errors.handle_vcenter_errors
+    @tools.concurrency.serialized
     def NodeGetCapabilities(self, request, context):
 
         logger.info("node.get_capabilities")
@@ -133,6 +138,7 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
 
     @tools.metrics.track_rpc_call('Node')
     @tools.errors.handle_vcenter_errors
+    @tools.concurrency.serialized
     def NodeExpandVolume(self, request, context):
         logger.info("node.expand_volume volume_id=%s volume_path=%s staging_path=%s", request.volume_id, request.volume_path, request.staging_target_path)
         logger.debug("node.expand_volume.request %s", request)

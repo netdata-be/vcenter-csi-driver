@@ -2,6 +2,7 @@ import tools.disks
 import tools.diskmanager
 import tools.metrics
 import tools.errors
+import tools.concurrency
 import csi_pb2
 import csi_pb2_grpc
 import grpc
@@ -20,6 +21,7 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
     
     @tools.metrics.track_rpc_call('Controller')
     @tools.errors.handle_vcenter_errors
+    @tools.concurrency.serialized
     def ControllerGetCapabilities( self,request,context):
         logger.info("controller.get_capabilities")
 
@@ -35,6 +37,7 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
     
     @tools.metrics.track_rpc_call('Controller')
     @tools.errors.handle_vcenter_errors
+    @tools.concurrency.serialized
     def ListVolumes(self,request,context):
         logger.info('controller.list_volumes max_entries=%s starting_token=%s', request.max_entries, request.starting_token)
         folder = os.getenv('VMWARE_FOLDER', 'fcd/').strip()
@@ -125,18 +128,21 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
 
     @tools.metrics.track_rpc_call('Controller')
     @tools.errors.handle_vcenter_errors
+    @tools.concurrency.serialized
     def ControllerPublishVolume(self,request,context):
         response = csi_pb2.ControllerPublishVolumeResponse()
         return response
 
     @tools.metrics.track_rpc_call('Controller')
     @tools.errors.handle_vcenter_errors
+    @tools.concurrency.serialized
     def ControllerUnpublishVolume(self,request,context):
         response = csi_pb2.ControllerUnpublishVolumeResponse()
         return response
 
     @tools.metrics.track_rpc_call('Controller')
     @tools.errors.handle_vcenter_errors
+    @tools.concurrency.serialized
     def CreateVolume(self, request, context):
         logger.info("controller.create_volume name=%s capacity_bytes=%s", request.name, request.capacity_range.limit_bytes)
         logger.debug("controller.create_volume.request %s", request)
@@ -195,6 +201,7 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
     
     @tools.metrics.track_rpc_call('Controller')
     @tools.errors.handle_vcenter_errors
+    @tools.concurrency.serialized
     def DeleteVolume(self, request, context):
         
         logger.info('controller.delete_volume volume_id=%s', request.volume_id)
@@ -247,6 +254,7 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
 
     @tools.metrics.track_rpc_call('Controller')
     @tools.errors.handle_vcenter_errors
+    @tools.concurrency.serialized
     def ControllerExpandVolume(self, request, context):
         logger.info("controller.expand_volume volume_id=%s", request.volume_id)
         logger.debug("controller.expand_volume.request %s", request)
@@ -289,6 +297,7 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
 
     @tools.metrics.track_rpc_call('Controller')
     @tools.errors.handle_vcenter_errors
+    @tools.concurrency.serialized
     def ValidateVolumeCapabilities(self, request, context):
         logger.info("controller.validate_volume volume_id=%s", request.volume_id)
         logger.debug("controller.validate_volume.request %s", request)

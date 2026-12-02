@@ -1,9 +1,11 @@
 from pyVmomi import vim
 
+import concurrent.futures
 import logging
 import os
 import socket
 import math
+import threading
 import time
 
 from tools.disks import create_disk, remove_disk,remove_fcd_from_vm,prepare_disk,get_obj,find_disk,add_fcd_to_vm,getDeviceName,mount_fcd,umount_fcd
@@ -40,29 +42,81 @@ def applyChanges( changes ):
         return process
 
 
+# One shared vCenter session per process instead of a new login per RPC.
+_session = None  # (service_instance, content)
+_session_lock = threading.Lock()
+
+# Probe runs the session check in a background thread so it can give up after a timeout.
+_probe_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="vcenter-probe")
+_probe_future = None
+_probe_lock = threading.Lock()
+
+
+def _connect():
+    host = os.getenv('VMWARE_HOST')
+    logger.info("vcenter.connect host=%s", host)
+    connect_start = time.time()
+    try:
+        service_instance = SmartConnect( host=host,
+            user=os.getenv('VMWARE_USERNAME'),
+            pwd=os.getenv('VMWARE_PASSWORD'),
+            disableSslCertValidation=os.getenv('INSECURE_CERTIFICATE') )
+    except vim.fault.InvalidLogin as exc:
+        raise VCenterConnectionError(
+            f"vCenter login failed for host={host} user={os.getenv('VMWARE_USERNAME')}: {exc.msg}",
+            grpc.StatusCode.FAILED_PRECONDITION,
+        ) from None
+    except OSError as exc:
+        raise VCenterConnectionError(f"Cannot connect to vCenter host={host}: {exc}") from None
+    content = service_instance.RetrieveContent()
+    tools.metrics.vcenter_connection_duration_seconds.observe(time.time() - connect_start)
+    return service_instance, content
+
+
+def _session_is_valid(content):
+    try:
+        return content.sessionManager.currentSession is not None
+    except Exception as exc:
+        logger.debug("vcenter.session check_failed error=%s", exc)
+        return False
+
+
+def get_session():
+    """Return the shared (service_instance, content), reconnecting only when the session is gone."""
+    global _session
+    with _session_lock:
+        if _session is not None:
+            if _session_is_valid(_session[1]):
+                return _session
+            logger.info("vcenter.session expired host=%s; reconnecting", os.getenv('VMWARE_HOST'))
+            _session = None
+        _session = _connect()
+        return _session
+
+
+def check_vcenter(timeout):
+    """Verify the vCenter session within `timeout` seconds or raise VCenterConnectionError.
+
+    A check that is still running from an earlier probe is reused instead of starting another one.
+    """
+    global _probe_future
+    with _probe_lock:
+        if _probe_future is None or _probe_future.done():
+            _probe_future = _probe_executor.submit(get_session)
+        future = _probe_future
+    try:
+        future.result(timeout=timeout)
+    except concurrent.futures.TimeoutError:
+        raise VCenterConnectionError(
+            f"vCenter host={os.getenv('VMWARE_HOST')} did not respond within {timeout}s"
+        ) from None
+
+
 class DiskManager():
 
     def __init__(self, datastore_name=None, provisioning_type=None):
         self.hostname = os.getenv('VMWARE_HOSTNAME', socket.gethostname() )
-        logger.info("diskmanager.init connect host=%s", os.getenv('VMWARE_HOST'))
-        _connect_start = time.time()
-        try:
-            self.service_instance = SmartConnect( host=os.getenv('VMWARE_HOST'),
-                user=os.getenv('VMWARE_USERNAME'),
-                pwd=os.getenv('VMWARE_PASSWORD'),
-                disableSslCertValidation=os.getenv('INSECURE_CERTIFICATE') )
-        except vim.fault.InvalidLogin as exc:
-            raise VCenterConnectionError(
-                f"vCenter login failed for host={os.getenv('VMWARE_HOST')} user={os.getenv('VMWARE_USERNAME')}: {exc.msg}",
-                grpc.StatusCode.FAILED_PRECONDITION,
-            ) from None
-        except OSError as exc:
-            raise VCenterConnectionError(
-                f"Cannot connect to vCenter host={os.getenv('VMWARE_HOST')}: {exc}"
-            ) from None
-        logger.debug("diskmanager.init retrieve_content host=%s", os.getenv('VMWARE_HOST'))
-        self.content = self.service_instance.RetrieveContent()
-        tools.metrics.vcenter_connection_duration_seconds.observe(time.time() - _connect_start)
+        self.service_instance, self.content = get_session()
 
         self.datacenter_name = os.getenv('VMWARE_DATACENTER')
         self.datacenter = None
@@ -71,12 +125,6 @@ class DiskManager():
             logger.info("diskmanager.init datacenter name=%s", getattr(self.datacenter, 'name', self.datacenter_name))
         else:
             logger.info("diskmanager.init datacenter not specified; using all datacenters")
-
-        logger.debug("diskmanager.init load_container host=%s", os.getenv('VMWARE_HOST'))
-        self.container = self.content.viewManager.CreateContainerView(
-            self.content.rootFolder,
-            [vim.HostSystem],
-            True)
 
         self.storage = self.content.vStorageObjectManager
         self.datastore_name = datastore_name or os.getenv('VMWARE_DATASTORE')
@@ -173,10 +221,6 @@ class DiskManager():
         if require_disk:
             raise FileNotFoundError(f"Volume '{volume_name}' not found on any datastore")
         return None, None
-    def ping(self):
-        logger.info("diskmanager.ping host=%s", self.hostname)
-        get_obj( self.content, [vim.VirtualMachine], self.hostname)
-
 
     @tools.metrics.track_disk_operation('create')
     def createDisk(self, folder, name, size, fs_type=None ):

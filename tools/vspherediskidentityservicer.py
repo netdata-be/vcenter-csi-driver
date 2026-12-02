@@ -5,15 +5,13 @@ import tools.errors
 import csi_pb2
 import csi_pb2_grpc
 import logging
+import tools.logutil
 import os
 import threading
 import time
 from tools.version import VERSION
 
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
-)
+tools.logutil.setup_logging()
 logger = logging.getLogger(__name__)
 
 _started_at = time.time()
@@ -47,7 +45,7 @@ class VSphereDiskIdentityServicer(csi_pb2_grpc.IdentityServicer):
         obj = csi_pb2.GetPluginInfoResponse()
         obj.name='cloudli_vmware'
         obj.vendor_version=VERSION
-        logger.debug("identity.get_plugin_info the CO asks the plugin name and version (at registration); "
+        logger.debug("csi.get_plugin_info the CO asks the plugin name and version (at registration); "
                      "answered: name=%s version=%s", obj.name, obj.vendor_version)
         return obj
     
@@ -59,14 +57,14 @@ class VSphereDiskIdentityServicer(csi_pb2_grpc.IdentityServicer):
         capability = csi_pb2.PluginCapability(service=controller_service)
         response.capabilities.append(capability)
         names = [csi_pb2.PluginCapability.Service.Type.Name(c.service.type) for c in response.capabilities]
-        logger.debug("identity.get_plugin_capabilities the CO asks which services this plugin offers "
+        logger.debug("csi.get_plugin_capabilities the CO asks which services this plugin offers "
                      "(at registration); answered: %s", ", ".join(names))
         return response
     
     @tools.metrics.track_rpc_call('Identity')
     @tools.errors.handle_vcenter_errors
     def Probe(self,request,context):
-        logger.debug("identity.probe the CO checks whether the plugin is healthy (checks the vCenter session)")
+        logger.debug("csi.probe the CO checks whether the plugin is healthy (checks the vCenter session)")
         try:
             tools.diskmanager.check_vcenter(timeout=float(os.getenv('VCENTER_PROBE_TIMEOUT', '2')))
         except Exception as exc:

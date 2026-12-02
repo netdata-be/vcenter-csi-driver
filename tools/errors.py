@@ -24,10 +24,9 @@ def handle_vcenter_errors(func):
         try:
             return func(self, request, context)
         except VCenterConnectionError as exc:
-            # Probe fails every few seconds while vCenter is down; the vcenter.unavailable /
-            # vcenter.restored lines already report that once, so keep these at DEBUG.
-            level = logging.DEBUG if func.__name__ == "Probe" else logging.ERROR
-            logger.log(level, "%s failed: %s", func.__qualname__, exc)
+            # The vcenter.unavailable line (once) and the rpc.done line (per call) already
+            # report this, so only log it at DEBUG here.
+            logger.debug("vcenter.error rpc=%s error=%s", func.__qualname__, exc)
             if not hasattr(context, 'abort'):
                 raise  # e.g. the /health endpoint calls Probe with a mock context
             context.abort(exc.status_code, str(exc))

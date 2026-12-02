@@ -7,6 +7,7 @@ import tools.diskmanager
 import tools.metrics
 
 import logging
+import tools.logutil
 import json
 import time
 
@@ -21,10 +22,7 @@ import csi_pb2
 import csi_pb2_grpc
 from tools.version import VERSION
 
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
-)
+tools.logutil.setup_logging()
 logger = logging.getLogger(__name__)
 
 

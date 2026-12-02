@@ -184,8 +184,47 @@ def published_volume_count():
         return _active_volumes_count
 
 
+_CALLER_ERRORS = {"INVALID_ARGUMENT", "NOT_FOUND", "ALREADY_EXISTS", "OUT_OF_RANGE", "CANCELLED"}
+
+
+def _rpc_volume(args):
+    """Volume a CSI request is about (volume_id, or name for CreateVolume), or '-'."""
+    request = args[1] if len(args) > 1 else None
+    return getattr(request, "volume_id", "") or getattr(request, "name", "") or "-"
+
+
+def _rpc_result(args, exc):
+    """gRPC status of a failed call plus its message, as set by context.abort()."""
+    context = args[2] if len(args) > 2 else None
+    try:
+        code = context.code()
+        details = context.details()
+    except Exception:
+        code, details = None, None
+    name = code.name if hasattr(code, "name") else (type(exc).__name__ if exc else "UNKNOWN")
+    if isinstance(details, bytes):
+        details = details.decode(errors="replace")
+    return name, details or str(exc)
+
+
+def _log_rpc_done(service_name, method_name, args, duration, exc=None):
+    """One line per volume RPC with its outcome; routine calls (Probe, capabilities) are left out."""
+    if method_name in ROUTINE_RPCS:
+        return
+    volume = _rpc_volume(args)
+    if exc is None:
+        logger.info("rpc.done %s.%s volume=%s result=OK duration=%.1fs",
+                    service_name, method_name, volume, duration)
+    else:
+        code, details = _rpc_result(args, exc)
+        # A bad or impossible request from the CO is a warning; anything else is a driver/vCenter error.
+        level = logging.WARNING if code in _CALLER_ERRORS else logging.ERROR
+        logger.log(level, "rpc.done %s.%s volume=%s result=%s duration=%.1fs error=%s",
+                   service_name, method_name, volume, code, duration, details)
+
+
 def track_rpc_call(service_name):
-    """Decorator to track RPC call metrics."""
+    """Decorator to track RPC call metrics and log one rpc.done line per volume RPC."""
     def decorator(func):
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
@@ -206,12 +245,14 @@ def track_rpc_call(service_name):
                     operation=f"{service_name}.{method_name}"
                 ).set(time.time())
                 _count_rpc(method_name, ok=True)
+                _log_rpc_done(service_name, method_name, args, time.time() - start_time)
 
                 return result
             except Exception as e:
                 status = 'error'
                 error_code = getattr(e, 'code', type(e).__name__)
                 _count_rpc(method_name, ok=False)
+                _log_rpc_done(service_name, method_name, args, time.time() - start_time, exc=e)
 
                 rpc_calls_total.labels(
                     service=service_name,

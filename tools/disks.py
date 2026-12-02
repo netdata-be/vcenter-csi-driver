@@ -2,9 +2,9 @@ from pyVmomi import vim, vmodl
 from pyVim.task import WaitForTask
 
 import logging
+import tools.logutil
 import time
 import os
-import socket
 import math
 import glob
 
@@ -15,10 +15,7 @@ import tools.metrics
 
 from pyVim.connect import SmartConnect, Disconnect
 
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
-)
+tools.logutil.setup_logging()
 logger = logging.getLogger(__name__)
 
 
@@ -179,7 +176,7 @@ def grow_filesystem(device: str, mount_path: str, fs_type: str, mounted: bool = 
     device_path = _normalize_device_path(device)
     resolved_fs = _resolve_fs_type(fs_type)
     if resolved_fs in ("xfs", "btrfs", "gfs2") and not mounted:
-        logger.info("fs.grow skip device=%s fs=%s reason=requires_mount", device_path, resolved_fs)
+        logger.debug("volume.grow skip device=%s fs=%s reason=fs_must_be_mounted_to_grow", device_path, resolved_fs)
         return applyChanges("true")
 
     if resolved_fs == "xfs":
@@ -190,25 +187,32 @@ def grow_filesystem(device: str, mount_path: str, fs_type: str, mounted: bool = 
         cmd = f"gfs2_grow {mount_path}"
     else:
         cmd = f"resize2fs {device_path}"
-    logger.info("fs.grow start device=%s fs=%s mounted=%s target=%s", device_path, resolved_fs, mounted, mount_path)
+    logger.debug("volume.grow device=%s fs=%s target=%s (grow the filesystem to the disk size)", device_path, resolved_fs, mount_path)
     return applyChanges(cmd)
 
-def applyChanges( changes ):
-    logger.info("command.start cmd=%s", changes)
-    
-    if os.getenv('PRODUCTION') == "YES!" :
-        logger.debug("command.execute env=production cmd=%s", changes)
-        result = subprocess.run(changes, shell=True, capture_output=True)
-        logger.debug("command.stdout %s", result.stdout.decode())
-        logger.debug("command.stderr %s", result.stderr.decode())
-        logger.debug("command.returncode=%s", result.returncode)
-        return result
-    else:
-        process = subprocess.run( 'true', shell=True, capture_output=True)
-        logger.info("command.skip env=non-production cmd=%s", changes)
-        logger.debug("command.skip.process %s", process)
+def _oneline(data):
+    return " ".join(data.decode(errors="replace").split()) if data else ""
 
-        return process
+
+def applyChanges( changes, quiet=False ):
+    """Run a shell command on the node. A non-zero exit is logged as one WARNING with
+    the exit code and stderr; with quiet=True (failure is expected) only at DEBUG."""
+    if os.getenv('PRODUCTION') != "YES!":
+        logger.info("cmd.skip cmd=%r reason=PRODUCTION_not_set (dry run, nothing executed)", changes)
+        return subprocess.run('true', shell=True, capture_output=True)
+
+    start = time.time()
+    result = subprocess.run(changes, shell=True, capture_output=True)
+    duration = time.time() - start
+    if result.returncode == 0:
+        logger.debug("cmd.ok cmd=%r duration=%.1fs stdout=%r", changes, duration, _oneline(result.stdout))
+    else:
+        logger.log(
+            logging.DEBUG if quiet else logging.WARNING,
+            "cmd.failed cmd=%r rc=%s duration=%.1fs stderr=%r stdout=%r",
+            changes, result.returncode, duration, _oneline(result.stderr), _oneline(result.stdout),
+        )
+    return result
 
 
 # Everything after this line is mostly lifted from sample code / google        
@@ -249,24 +253,24 @@ def get_obj(content, vim_type, name, folder=None, recurse=True):
 
 def find_disk( content, storage, datastore, name, raw = False):
     ds_name = getattr(datastore, 'name', datastore)
-    logger.debug("disk.find start name=%s datastore=%s", name, ds_name)
+    logger.debug("volume.find volume=%s datastore=%s", name, ds_name)
     for i in storage.ListVStorageObject(datastore=datastore) :
         try:
             vStorageObject = storage.RetrieveVStorageObject(datastore=datastore,id=i)
             if ( vStorageObject.config.name == name ):
-                logger.info("disk.find success name=%s datastore=%s path=%s", vStorageObject.config.name, ds_name, vStorageObject.config.backing.filePath)
+                logger.debug("volume.find found volume=%s datastore=%s path=%s", vStorageObject.config.name, ds_name, vStorageObject.config.backing.filePath)
                 if raw : 
                     return i
                 else:
                     return vStorageObject
         except:
             continue
-    logger.info("disk.find not_found name=%s datastore=%s", name, ds_name)
+    logger.debug("volume.find not_found volume=%s datastore=%s", name, ds_name)
     return None
 def prepare_disk(vm, datastore, disk, fs_type=None):
     disk_name = getattr(getattr(disk, "config", None), "name", "<unknown>")
     ds_name = getattr(datastore, 'name', datastore)
-    logger.info("disk.prepare start name=%s vm=%s datastore=%s", disk_name, vm.name, ds_name)
+    logger.info("volume.prepare volume=%s vm=%s datastore=%s (attach to this VM, create the filesystem, detach)", disk_name, vm.name, ds_name)
     diskUnit = add_fcd_to_vm( vm, disk, datastore )
     formatDisk( getDeviceName(diskUnit), fs_type )
     remove_fcd_from_vm(vm, disk, datastore)
@@ -277,21 +281,21 @@ def _delete_fcd_snapshots(storage, disk_id, datastore, name, ds_name):
         snapshot_info = storage.RetrieveSnapshotInfo(id=disk_id, datastore=datastore)
         snapshots = getattr(snapshot_info, 'snapshots', None) or []
     except Exception as exc:
-        logger.warning("disk.remove snapshot_list_failed name=%s datastore=%s error=%s", name, ds_name, exc)
+        logger.warning("volume.delete snapshot_list_failed volume=%s datastore=%s error=%s (deleting without removing snapshots first)", name, ds_name, exc)
         return
 
     if not snapshots:
-        logger.info("disk.remove snapshot_check name=%s datastore=%s snapshots=0", name, ds_name)
+        logger.debug("volume.delete no_snapshots volume=%s datastore=%s", name, ds_name)
         return
 
     for snap in snapshots:
         snap_id = snap.id
-        logger.info("disk.remove delete_snapshot name=%s datastore=%s snapshot=%s", name, ds_name, snap_id.id)
+        logger.info("volume.delete removing_snapshot volume=%s datastore=%s snapshot=%s (probably left by a backup tool)", name, ds_name, snap_id.id)
         try:
             task = storage.DeleteSnapshot_Task(id=disk_id, datastore=datastore, snapshotId=snap_id)
             with tools.metrics.track_vcenter_task('snapshot_delete'):
                 WaitForTask(task)
-            logger.info("disk.remove snapshot_deleted name=%s datastore=%s snapshot=%s", name, ds_name, snap_id.id)
+            logger.debug("volume.delete snapshot_removed volume=%s datastore=%s snapshot=%s", name, ds_name, snap_id.id)
         except Exception as exc:
             raise RuntimeError(
                 f"Cannot delete volume '{name}': failed to remove FCD snapshot '{snap_id.id}' "
@@ -305,22 +309,22 @@ def remove_disk( content,storage,datastore, name):
 
     if disk == None :
         ds_name = getattr(datastore, 'name', datastore)
-        logger.info("disk.remove already_deleted name=%s datastore=%s", name, ds_name)
+        logger.info("volume.delete already_gone volume=%s datastore=%s", name, ds_name)
         return
     ds_name = getattr(datastore, 'name', datastore)
-    logger.info("disk.remove start name=%s datastore=%s", name, ds_name)
+    logger.debug("volume.delete start volume=%s datastore=%s", name, ds_name)
     _delete_fcd_snapshots(storage, disk, datastore, name, ds_name)
     _cbt_cleared = False
     for _attempt in range(2):
         try:
             task = storage.DeleteVStorageObject_Task(id=disk, datastore=datastore)
-            logger.info("disk.remove submitted name=%s datastore=%s attempt=%d", name, ds_name, _attempt + 1)
+            logger.debug("volume.delete submitted volume=%s datastore=%s attempt=%d", name, ds_name, _attempt + 1)
             with tools.metrics.track_vcenter_task('disk_delete'):
                 WaitForTask(task)
             return
         except vim.fault.NoPermission as exc:
             if find_disk(content, storage, datastore, name, True) is None:
-                logger.warning("disk.remove permission warning but disk absent name=%s datastore=%s", name, ds_name)
+                logger.warning("volume.delete permission_error_ignored volume=%s datastore=%s reason=disk_is_gone_anyway", name, ds_name)
                 return
             raise PermissionError(
                 f"Permission denied deleting volume '{name}'. "
@@ -332,10 +336,8 @@ def remove_disk( content,storage,datastore, name):
         except vmodl.fault.SystemError as exc:
             reason = getattr(exc, 'reason', '') or ''
             if not _cbt_cleared and 'change tracking' in reason.lower():
-                logger.warning(
-                    "disk.remove cbt_error name=%s datastore=%s reason=%s — clearing CBT and retrying",
-                    name, ds_name, reason,
-                )
+                logger.warning("volume.delete cbt_error volume=%s datastore=%s error=%s action=disable_cbt_and_retry",
+                               name, ds_name, reason)
                 try:
                     storage.ClearVStorageObjectControlFlags(
                         id=disk,
@@ -345,10 +347,8 @@ def remove_disk( content,storage,datastore, name):
                     _cbt_cleared = True
                     continue
                 except Exception as clear_exc:
-                    logger.error(
-                        "disk.remove cbt_clear_failed name=%s datastore=%s error=%s",
-                        name, ds_name, clear_exc,
-                    )
+                    logger.error("volume.delete cbt_disable_failed volume=%s datastore=%s error=%s",
+                                 name, ds_name, clear_exc)
                     raise RuntimeError(
                         f"Cannot delete volume '{name}': the disk has a broken Change Block Tracking state "
                         f"and clearing CBT failed ({clear_exc}). "
@@ -356,12 +356,12 @@ def remove_disk( content,storage,datastore, name):
                         f".ctk.vmdk file alongside the VMDK manually, then retry."
                     ) from exc
             if find_disk(content, storage, datastore, name, True) is None:
-                logger.warning("disk.remove system_error but disk absent name=%s datastore=%s", name, ds_name)
+                logger.warning("volume.delete error_ignored volume=%s datastore=%s reason=disk_is_gone_anyway", name, ds_name)
                 return
             raise
         except Exception as exc:
             if find_disk(content, storage, datastore, name, True) is None:
-                logger.warning("disk.remove exception but disk absent name=%s datastore=%s error=%s", name, ds_name, exc)
+                logger.warning("volume.delete error_ignored volume=%s datastore=%s reason=disk_is_gone_anyway error=%s", name, ds_name, exc)
                 return
             raise
 
@@ -371,7 +371,7 @@ def create_disk( service_instance, content, vmware_folder, storage, datastore, n
     
     if ( disk != None ):
         ds_name = getattr(datastore, 'name', datastore)
-        logger.info("disk.create exists name=%s datastore=%s", name, ds_name)
+        logger.info("volume.create already_exists volume=%s datastore=%s", name, ds_name)
         tools.metrics.track_idempotent_operation('disk_create', 'already_exists')
         return disk
 
@@ -379,13 +379,13 @@ def create_disk( service_instance, content, vmware_folder, storage, datastore, n
     spec.name = str(name)
     spec.capacityInMB = int(math.ceil(size / 1024 / 1024))
     ds_name = getattr(datastore, 'name', datastore)
-    logger.info("disk.create start name=%s sizeMB=%s datastore=%s folder=%s provisioning_type=%s", name, spec.capacityInMB, ds_name, vmware_folder, provisioning_type)
+    logger.info("volume.create volume=%s size=%s datastore=%s folder=%s provisioning=%s", name, tools.logutil.format_bytes(spec.capacityInMB * 1024 * 1024), ds_name, vmware_folder, provisioning_type)
     spec.metadata.append( vim.KeyValue(key="isnomad",value="yes") )
     spec.backingSpec = vim.vslm.CreateSpec.DiskFileBackingSpec()
     spec.backingSpec.provisioningType = provisioning_type
     spec.backingSpec.datastore = datastore
     
-    logger.debug("Disk specification: %s", spec)
+    logger.debug("volume.create spec=%s", " ".join(str(spec).split()))
     storage = content.vStorageObjectManager
     task = storage.CreateDisk_Task(spec)
 
@@ -394,7 +394,7 @@ def create_disk( service_instance, content, vmware_folder, storage, datastore, n
 
     disk = find_disk(content, storage, datastore, name)
     if disk is not None:
-        logger.info("disk.create disable_cbt name=%s", name)
+        logger.debug("volume.create disable_cbt volume=%s", name)
         storage.ClearVStorageObjectControlFlags(
             id=disk.config.id,
             datastore=datastore,
@@ -406,10 +406,10 @@ def formatDisk(disk, fs_type=None, name=None):
     device_path = _normalize_device_path(disk)
     resolved_fs = _resolve_fs_type(fs_type)
     if has_filesystem(device_path):
-        logger.info("disk.format skip device=%s reason=has_filesystem", device_path)
+        logger.debug("volume.format skip device=%s reason=has_filesystem", device_path)
         return
 
-    logger.info("disk.format start device=%s fs=%s", device_path, resolved_fs)
+    logger.info("volume.format device=%s fs=%s (new disk without a filesystem)", device_path, resolved_fs)
     match resolved_fs:
         case 'ext4':
             r = applyChanges('mkfs.ext4 ' + device_path)
@@ -423,8 +423,8 @@ def formatDisk(disk, fs_type=None, name=None):
             fs_name = name or os.path.basename(device_path)
             r = applyChanges(f'mkfs.gfs2 -p lock_dlm -t {cluster}:{fs_name} -j {journals} -O {device_path}')
     if r.returncode != 0:
-        raise Exception("Failed to format disk :" + r.stderr.decode())
-    logger.info("disk.format complete device=%s", device_path)
+        raise Exception(f"Creating a {resolved_fs} filesystem on {device_path} failed (rc={r.returncode}): {_oneline(r.stderr)}")
+    logger.debug("volume.format done device=%s fs=%s", device_path, resolved_fs)
 
 def getDeviceName( diskUnit ):
     """
@@ -437,12 +437,13 @@ def getDeviceName( diskUnit ):
     matches = glob.glob(sysfs_glob)
     if matches:
         device_name = os.path.basename(matches[0])
-        logger.debug("getDeviceName resolved via sysfs unit=%s device=%s path=%s", diskUnit, device_name, matches[0])
+        logger.debug("device.resolve unit=%s device=%s path=%s", diskUnit, device_name, matches[0])
         return device_name
 
     # Fallback to the previous deterministic guess
     device_name = 'sd' + chr(97 + diskUnit)
-    logger.warning("getDeviceName fallback unit=%s device=%s pattern=%s", diskUnit, device_name, sysfs_glob)
+    logger.warning("device.resolve fallback unit=%s device=%s: no device for this SCSI unit in sysfs (%s); "
+                   "guessing the name from the unit number, which can be wrong", diskUnit, device_name, sysfs_glob)
     return device_name
 
 def _force_unlock_disk(content, backing_file_path, exclude_vm=None):
@@ -476,31 +477,24 @@ def _force_unlock_disk(content, backing_file_path, exclude_vm=None):
                     continue
                 owner_name = candidate.name
                 power_state = candidate.runtime.powerState
-                logger.warning(
-                    "disk.force_unlock stale_owner vm=%s power_state=%s backing=%s",
-                    owner_name, power_state, backing_file_path,
-                )
+                logger.warning("volume.unlock owner_found vm=%s power_state=%s backing=%s",
+                               owner_name, power_state, backing_file_path)
                 if power_state != vim.VirtualMachine.PowerState.poweredOff:
-                    logger.warning(
-                        "disk.force_unlock skip vm=%s reason=vm_powered_on",
-                        owner_name,
-                    )
+                    logger.warning("volume.unlock skip vm=%s reason=owner_vm_powered_on", owner_name)
                     return False, owner_name
                 spec = vim.vm.ConfigSpec()
                 rm = vim.vm.device.VirtualDeviceSpec()
                 rm.operation = vim.vm.device.VirtualDeviceSpec.Operation.remove
                 rm.device = dev
                 spec.deviceChange = [rm]
-                logger.info(
-                    "disk.force_unlock detach vm=%s unit=%s backing=%s",
-                    owner_name, dev.unitNumber, backing_file_path,
-                )
+                logger.warning("volume.unlock detaching vm=%s unit=%s backing=%s reason=owner_vm_powered_off",
+                               owner_name, dev.unitNumber, backing_file_path)
                 WaitForTask(candidate.ReconfigVM_Task(spec=spec))
-                logger.info("disk.force_unlock complete vm=%s backing=%s", owner_name, backing_file_path)
+                logger.info("volume.unlock done vm=%s backing=%s", owner_name, backing_file_path)
                 return True, owner_name
     finally:
         container.Destroy()
-    logger.info("disk.force_unlock no_stale_owner backing=%s", backing_file_path)
+    logger.warning("volume.unlock no_owner backing=%s (no VM in the inventory has this disk; the lock is held elsewhere)", backing_file_path)
     return False, None
 
 
@@ -511,10 +505,10 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_c
     found = None
     used_units = set()
     ds_name = getattr(datastore, 'name', datastore)
-    logger.info("vm.disk.attach scan vm=%s datastore=%s backing=%s", vm.name, ds_name, vdisk.config.backing.filePath)
+    logger.debug("volume.attach scan vm=%s datastore=%s backing=%s", vm.name, ds_name, vdisk.config.backing.filePath)
     for dev in vm.config.hardware.device:
         if hasattr(dev.backing, 'fileName'):
-            logger.debug("vm.disk.attach device vm=%s unit=%s backing=%s", vm.name, dev.unitNumber, dev.backing.fileName)
+            logger.debug("volume.attach existing_device vm=%s unit=%s backing=%s", vm.name, dev.unitNumber, dev.backing.fileName)
             used_units.add(int(dev.unitNumber))
             if dev.backing.fileName == vdisk.config.backing.filePath:
                 found = dev
@@ -532,10 +526,9 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_c
         unit_number = free_units[0]
 
     if found != None :
-        logger.info("vm.disk.attach already_present vm=%s unit=%s backing=%s", vm.name, unit_number, vdisk.config.backing.filePath)
-        logger.debug("getDeviceNamevm.disk.attach device_detail %s", dev)
+        logger.info("volume.attach already_attached vm=%s unit=%s backing=%s", vm.name, unit_number, vdisk.config.backing.filePath)
     else:
-        logger.info("vm.disk.attach add vm=%s unit=%s backing=%s controller=%s", vm.name, unit_number, vdisk.config.backing.filePath, controller.key)
+        logger.info("volume.attach vm=%s unit=%s backing=%s multi_writer=%s", vm.name, unit_number, vdisk.config.backing.filePath, multi_writer)
         # Setting backings
         spec = vim.vm.ConfigSpec()
         disk_spec = vim.vm.device.VirtualDeviceSpec()
@@ -567,10 +560,8 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_c
         _cbt_disabled = False
         for attempt in range(_max_retries + 1):
             if grpc_context is not None and not grpc_context.is_active():
-                logger.warning(
-                    "vm.disk.attach grpc_cancelled vm=%s backing=%s attempt=%d — client disconnected, aborting",
-                    vm.name, vdisk.config.backing.filePath, attempt + 1,
-                )
+                logger.warning("volume.attach cancelled vm=%s backing=%s attempt=%d reason=CO_cancelled_the_request",
+                               vm.name, vdisk.config.backing.filePath, attempt + 1)
                 return None
             task = vm.ReconfigVM_Task(spec=spec)
             try:
@@ -589,15 +580,11 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_c
                         except Exception:
                             pass
                     _owner = f"host '{_lock_host}'" if _lock_host else (f"MAC {_lock_mac}" if _lock_mac else "unknown host")
-                    logger.warning(
-                        "vm.disk.attach file_locked vm=%s backing=%s lock_owner=%s attempt=%d/%d retrying_in=%.0fs",
-                        vm.name, vdisk.config.backing.filePath, _owner, attempt + 1, _max_retries, _retry_delay,
-                    )
+                    logger.warning("volume.attach file_locked vm=%s backing=%s lock_owner=%s attempt=%d/%d retry_in=%.0fs",
+                                   vm.name, vdisk.config.backing.filePath, _owner, attempt + 1, _max_retries, _retry_delay)
                     if grpc_context is not None and not grpc_context.is_active():
-                        logger.warning(
-                            "vm.disk.attach grpc_cancelled vm=%s backing=%s — client disconnected during sleep, aborting",
-                            vm.name, vdisk.config.backing.filePath,
-                        )
+                        logger.warning("volume.attach cancelled vm=%s backing=%s reason=CO_cancelled_the_request",
+                                       vm.name, vdisk.config.backing.filePath)
                         return None
                     time.sleep(_retry_delay)
             except vim.fault.InvalidState as exc:
@@ -606,10 +593,8 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_c
                     for fm in getattr(exc, 'faultMessage', [])
                 )
                 if is_cbt_mismatch and not _cbt_disabled and content is not None:
-                    logger.warning(
-                        "vm.disk.attach cbt_mismatch vm=%s backing=%s disabling_disk_cbt",
-                        vm.name, vdisk.config.backing.filePath,
-                    )
+                    logger.warning("volume.attach cbt_mismatch vm=%s backing=%s action=disable_cbt_and_retry",
+                                   vm.name, vdisk.config.backing.filePath)
                     content.vStorageObjectManager.ClearVStorageObjectControlFlags(
                         id=vdisk.config.id,
                         datastore=datastore,
@@ -622,24 +607,18 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_c
         if _last_locked_exc is not None:
             # Retries exhausted — try to find and detach the stale owner VM
             if content is not None:
-                logger.warning(
-                    "vm.disk.attach file_locked_retries_exhausted vm=%s backing=%s attempting_force_unlock",
-                    vm.name, vdisk.config.backing.filePath,
-                )
+                logger.warning("volume.attach still_locked vm=%s backing=%s action=look_for_stale_owner_vm",
+                               vm.name, vdisk.config.backing.filePath)
                 try:
                     unlocked, owner_name = _force_unlock_disk(content, vdisk.config.backing.filePath, exclude_vm=vm)
                 except Exception as unlock_exc:
-                    logger.error(
-                        "vm.disk.attach force_unlock_error vm=%s backing=%s error=%s",
-                        vm.name, vdisk.config.backing.filePath, unlock_exc,
-                    )
+                    logger.error("volume.unlock failed vm=%s backing=%s error=%s",
+                                 vm.name, vdisk.config.backing.filePath, unlock_exc)
                     unlocked, owner_name = False, None
 
                 if unlocked:
-                    logger.info(
-                        "vm.disk.attach force_unlock_succeeded vm=%s owner=%s backing=%s retrying_attach",
-                        vm.name, owner_name, vdisk.config.backing.filePath,
-                    )
+                    logger.info("volume.attach retry vm=%s backing=%s reason=detached_from_stale_owner owner=%s",
+                                vm.name, vdisk.config.backing.filePath, owner_name)
                     task = vm.ReconfigVM_Task(spec=spec)
                     try:
                         with tools.metrics.track_vcenter_task('disk_attach'):
@@ -668,45 +647,54 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_c
 
     rescan_disk(unit_number)
 
-    logger.info("vm.disk.attach rescan vm=%s unit=%s", vm.name, unit_number)
+    logger.debug("volume.attach rescanned vm=%s unit=%s", vm.name, unit_number)
     time.sleep(1)
 
-    logger.info("vm.disk.attach checking mounts host=%s device=/dev/%s", socket.gethostname(), getDeviceName(unit_number))
+    logger.debug("volume.attach check_not_mounted vm=%s device=/dev/%s", vm.name, getDeviceName(unit_number))
 
     while True:
         with open("/proc/mounts", "r") as f:
             mounts = [line.split()[0] for line in f.readlines()]
-        logger.debug("vm.disk.attach mounts %s", mounts)
+        logger.debug("volume.attach mounted_devices %s", " ".join(mounts))
 
         if "/dev/" + getDeviceName(unit_number) not in mounts:
             break
 
-        logger.info("vm.disk.attach pre_unmount device=/dev/%s", getDeviceName(unit_number))
-        r = applyChanges("umount /dev/" + getDeviceName(unit_number))
+        logger.warning("volume.attach unmounting device=/dev/%s reason=device_already_mounted_on_this_node", getDeviceName(unit_number))
+        r = applyChanges("umount /dev/" + getDeviceName(unit_number), quiet=True)
         if r.returncode != 0:
             stderr = r.stderr.decode().lower()
             stdout = r.stdout.decode().lower()
             if "not mounted" in stderr or "not mounted" in stdout:
-                logger.info("vm.disk.attach umount idempotent-ignore device=/dev/%s", getDeviceName(unit_number))
+                logger.debug("volume.attach not_mounted_anymore device=/dev/%s", getDeviceName(unit_number))
                 break
-            raise Exception("Non zero return code from execution of " + str(r.stderr))
+            raise Exception(f"umount /dev/{getDeviceName(unit_number)} failed (rc={r.returncode}): {_oneline(r.stderr)}")
 
-    logger.info("vm.disk.attach complete vm=%s unit=%s device=/dev/%s", vm.name, unit_number, getDeviceName(unit_number))
+    logger.debug("volume.attach done vm=%s unit=%s device=/dev/%s", vm.name, unit_number, getDeviceName(unit_number))
 
     return unit_number
-def umount_fcd( disk ):
-    logger.info("vm.disk.umount device=%s", disk)
-    applyChanges("umount " + disk +' || true ')
+def umount_fcd( target ):
+    """Unmount target. Not being mounted is fine; any other failure is logged and ignored."""
+    logger.debug("volume.unmount target=%s", target)
+    r = applyChanges("umount " + target, quiet=True)
+    if r.returncode != 0:
+        output = (_oneline(r.stderr) + " " + _oneline(r.stdout)).lower()
+        if any(text in output for text in ("not mounted", "not currently mounted", "no mount point", "no such file")):
+            logger.debug("volume.unmount not_mounted target=%s", target)
+        else:
+            logger.warning("volume.unmount failed target=%s rc=%s stderr=%r", target, r.returncode, _oneline(r.stderr))
+    return r
 
 def rescan_disk(unit_number: int):
     """Trigger SCSI bus and device rescan for the given unit number."""
-    applyChanges('echo "- - -" > /sys/class/scsi_host/host2/scan' )
-    applyChanges('echo "- - -" > /sys/class/scsi_host/host0/scan' )
-    applyChanges('echo "- - -" > /sys/class/scsi_host/host1/scan' )
+    # Not every VM has host0..host2; a missing host is expected, so failures are quiet.
+    applyChanges('echo "- - -" > /sys/class/scsi_host/host2/scan', quiet=True )
+    applyChanges('echo "- - -" > /sys/class/scsi_host/host0/scan', quiet=True )
+    applyChanges('echo "- - -" > /sys/class/scsi_host/host1/scan', quiet=True )
     applyChanges('echo "1" > /sys/class/block/'+getDeviceName(unit_number)+'/device/rescan')
 
 def mount_fcd( disk, target, fs_type=None, mount_flags=None, name=None ):
-    logger.info("vm.disk.mount device=%s target=%s fs=%s mount_flags=%s", disk, target, fs_type, mount_flags)
+    logger.debug("volume.mount device=%s target=%s fs=%s mount_flags=%s", disk, target, fs_type, mount_flags)
     device_path = _normalize_device_path(disk)
     os.makedirs( target, exist_ok=True )
 
@@ -737,11 +725,12 @@ def mount_fcd( disk, target, fs_type=None, mount_flags=None, name=None ):
     result = applyChanges(" ".join(mount_cmd))
 
     if result.returncode != 0:
-         raise Exception( result.stderr.decode() );
+        raise Exception(f"Mounting {device_path} on {target} failed (rc={result.returncode}): {_oneline(result.stderr)}")
+    logger.info("volume.mount device=%s target=%s fs=%s options=%s", device_path, target, resolved_fs, ",".join(mount_opts) or "-")
 
     result = grow_filesystem(device_path, target, resolved_fs, mounted=True)
     if result.returncode != 0:
-        raise Exception(f"Failed to prepare filesystem on {device_path}: {result.stderr.decode()}")
+        raise Exception(f"Growing the {resolved_fs} filesystem on {device_path} failed (rc={result.returncode}): {_oneline(result.stderr)}")
 
 
 def remove_fcd_from_vm(vm, vdisk, datastore):
@@ -749,9 +738,9 @@ def remove_fcd_from_vm(vm, vdisk, datastore):
     Remove first class disk from vm
     """
     ds_name = getattr(datastore, 'name', datastore)
-    logger.info("vm.disk.detach start vm=%s datastore=%s backing=%s", vm.name, ds_name, getattr(vdisk.config.backing, "filePath", "<unknown>") if vdisk else "<none>")
+    logger.debug("volume.detach start vm=%s datastore=%s backing=%s", vm.name, ds_name, getattr(vdisk.config.backing, "filePath", "<unknown>") if vdisk else "<none>")
     if vdisk == None :
-        logger.info("vm.disk.detach skip vm=%s reason=no_disk", vm.name)
+        logger.info("volume.detach skip vm=%s reason=no_disk", vm.name)
         return
     found = 0
     for dev in vm.config.hardware.device:
@@ -762,6 +751,7 @@ def remove_fcd_from_vm(vm, vdisk, datastore):
             controller = dev
 
     if found == 0 :
+        logger.info("volume.detach skip vm=%s backing=%s reason=not_attached_to_this_vm", vm.name, vdisk.config.backing.filePath)
         return False
 
     virtual_hdd_spec = vim.vm.device.VirtualDeviceSpec()
@@ -773,7 +763,7 @@ def remove_fcd_from_vm(vm, vdisk, datastore):
     with tools.metrics.track_vcenter_task('disk_detach'):
         WaitForTask(vm.ReconfigVM_Task(spec=spec))
 
-    logger.info("vm.disk.detach complete vm=%s unit=%s", vm.name, found.unitNumber)
+    logger.info("volume.detach vm=%s unit=%s backing=%s", vm.name, found.unitNumber, vdisk.config.backing.filePath)
     
     return True
    

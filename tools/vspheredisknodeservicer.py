@@ -1,5 +1,6 @@
 import tools.disks
 import tools.diskmanager
+import tools.metrics
 import csi_pb2
 import csi_pb2_grpc
 import grpc
@@ -22,14 +23,18 @@ def _lower_volume_context(request):
 
 class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
     """Provides methods that implement functionality of route guide server."""
+    
+    @tools.metrics.track_rpc_call('Node')
     def NodeGetInfo( self, request, context ):
         response = csi_pb2.NodeGetInfoResponse()
         response.node_id = os.getenv('VMWARE_HOSTNAME', socket.gethostname())
         logger.info("node.get_info node_id=%s", response.node_id)
         response.max_volumes_per_node = 15
+        tools.metrics.set_node_max_volumes(15)
 
         return response
 
+    @tools.metrics.track_rpc_call('Node')
     def NodeUnpublishVolume( self, request, context):
         logger.info("node.unpublish_volume volume_id=%s target=%s", request.volume_id, request.target_path)
         logger.debug("node.unpublish_volume.request %s", request)
@@ -41,8 +46,11 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
             obj.umountDisk( request.volume_id, request.target_path )
         except FileNotFoundError:
             logger.info("node.unpublish_volume already_detached volume_id=%s", request.volume_id)
+            tools.metrics.track_idempotent_operation('unpublish', 'already_detached')
+        tools.metrics.track_volume_operation('unpublish', status='success')
         return csi_pb2.NodeUnpublishVolumeResponse()
         
+    @tools.metrics.track_rpc_call('Node')
     def NodePublishVolume( self, request, context):
         logger.info("node.publish_volume volume_id=%s target=%s", request.volume_id, request.target_path)
         logger.debug("node.publish_volume.request %s", request)
@@ -79,7 +87,10 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
         except Exception as exc:
             logger.error("node.publish_volume failed volume_id=%s error=%s", request.volume_id, exc)
             context.abort(grpc.StatusCode.INTERNAL, f"Failed to publish volume: {exc}")
+        tools.metrics.track_volume_operation('publish', status='success')
         return csi_pb2.NodePublishVolumeResponse()
+    
+    @tools.metrics.track_rpc_call('Node')
     def NodeGetCapabilities(self, request, context):
 
         logger.info("node.get_capabilities")
@@ -92,6 +103,7 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
 
         return response
 
+    @tools.metrics.track_rpc_call('Node')
     def NodeExpandVolume(self, request, context):
         logger.info("node.expand_volume volume_id=%s volume_path=%s staging_path=%s", request.volume_id, request.volume_path, request.staging_target_path)
         logger.debug("node.expand_volume.request %s", request)
@@ -150,4 +162,5 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
         capacity_bytes = stat.f_frsize * stat.f_blocks
 
         logger.info("node.expand_volume complete volume_id=%s new_capacity_bytes=%s", request.volume_id, capacity_bytes)
+        tools.metrics.track_volume_operation('expand', status='success')
         return csi_pb2.NodeExpandVolumeResponse(capacity_bytes=capacity_bytes)

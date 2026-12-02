@@ -4,8 +4,10 @@ import logging
 import os
 import socket
 import math
+import time
 
 from tools.disks import create_disk, remove_disk,remove_fcd_from_vm,prepare_disk,get_obj,find_disk,add_fcd_to_vm,getDeviceName,mount_fcd,umount_fcd
+import tools.metrics
 
 import subprocess
 
@@ -41,12 +43,14 @@ class DiskManager():
     def __init__(self, datastore_name=None, provisioning_type=None):
         self.hostname = os.getenv('VMWARE_HOSTNAME', socket.gethostname() )
         logger.info("diskmanager.init connect host=%s", os.getenv('VMWARE_HOST'))
+        _connect_start = time.time()
         self.service_instance = SmartConnect( host=os.getenv('VMWARE_HOST'),
             user=os.getenv('VMWARE_USERNAME'),
             pwd=os.getenv('VMWARE_PASSWORD'),
             disableSslCertValidation=os.getenv('INSECURE_CERTIFICATE') )
         logger.debug("diskmanager.init retrieve_content host=%s", os.getenv('VMWARE_HOST'))
         self.content = self.service_instance.RetrieveContent()
+        tools.metrics.vcenter_connection_duration_seconds.observe(time.time() - _connect_start)
 
         self.datacenter_name = os.getenv('VMWARE_DATACENTER')
         self.datacenter = None
@@ -162,6 +166,7 @@ class DiskManager():
         get_obj( self.content, [vim.VirtualMachine], self.hostname)
 
 
+    @tools.metrics.track_disk_operation('create')
     def createDisk(self, folder, name, size, fs_type=None ):
         logger.info("diskmanager.create start host=%s volume=%s size_bytes=%s folder=%s fs=%s", self.hostname, name, size, folder, fs_type)
         datastore = self._require_datastore()
@@ -170,6 +175,7 @@ class DiskManager():
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         prepare_disk( vm, datastore, disk, fs_type )
 
+    @tools.metrics.track_disk_operation('delete')
     def removeDisk(self, folder, name):
         logger.info("diskmanager.remove start host=%s volume=%s folder=%s", self.hostname, name, folder)
         datastore, disk = self._ensure_datastore_for_volume(name, require_disk=False)
@@ -180,6 +186,7 @@ class DiskManager():
         remove_disk( self.content, self.storage, datastore, name )
         logger.info("diskmanager.remove complete host=%s volume=%s datastore=%s", self.hostname, name, getattr(datastore, 'name', datastore))
 
+    @tools.metrics.track_disk_operation('expand')
     def expandDisk(self, name, new_size_bytes):
         logger.info("diskmanager.expand start host=%s volume=%s new_size_bytes=%s", self.hostname, name, new_size_bytes)
         datastore, disk = self._ensure_datastore_for_volume(name)
@@ -214,7 +221,8 @@ class DiskManager():
                 datastore=datastore,
                 newCapacityInMB=new_size_mb,
             )
-            WaitForTask(task)
+            with tools.metrics.track_vcenter_task('disk_expand'):
+                WaitForTask(task)
         except vim.fault.NoPermission as exc:
             expanded_bytes = _current_capacity_bytes()
             if expanded_bytes is not None and expanded_bytes >= requested_bytes_aligned:
@@ -232,6 +240,7 @@ class DiskManager():
         logger.info("diskmanager.expand complete volume=%s new_bytes=%s", name, final_bytes)
         return final_bytes
 
+    @tools.metrics.track_disk_operation('mount')
     def mountDisk(self, name, target, fs_type=None, mount_flags=None, multi_writer=False):
         logger.info("diskmanager.mount start host=%s volume=%s target=%s fs=%s mount_flags=%s", self.hostname, name, target, fs_type, mount_flags)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
@@ -242,6 +251,7 @@ class DiskManager():
         mount_fcd( '/dev/'+ getDeviceName(unit_number), target, fs_type=fs_type, mount_flags=mount_flags )
         logger.info("diskmanager.mount complete host=%s volume=%s target=%s device=/dev/%s", self.hostname, name, target, getDeviceName(unit_number))
 
+    @tools.metrics.track_disk_operation('unmount')
     def umountDisk(self, name, target):
         logger.info("diskmanager.umount start host=%s volume=%s target=%s", self.hostname, name, target)
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)

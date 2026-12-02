@@ -3,13 +3,17 @@ from concurrent import futures
 import tools.vspheredisknodeservicer
 import tools.vspherediskcontrollerservicer
 import tools.vspherediskidentityservicer
+import tools.metrics
 
 import logging
+import json
 
 import os 
 import sys
 
 import grpc
+import threading
+from http.server import HTTPServer, BaseHTTPRequestHandler
 
 import csi_pb2
 import csi_pb2_grpc
@@ -25,10 +29,89 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+
+class MetricsHandler(BaseHTTPRequestHandler):
+    """HTTP request handler for Prometheus metrics endpoint."""
+    
+    # Store reference to identity servicer for health checks
+    identity_servicer = None
+    
+    def do_GET(self):
+        if self.path == '/metrics':
+            metrics_output = tools.metrics.get_metrics()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/plain; version=0.0.4')
+            self.end_headers()
+            self.wfile.write(metrics_output)
+        elif self.path == '/health':
+            self._handle_health_check()
+        else:
+            self.send_response(404)
+            self.send_header('Content-Type', 'text/plain')
+            self.end_headers()
+            self.wfile.write(b'Not Found')
+    
+    def _handle_health_check(self):
+        """Handle health check by probing the CSI Identity service."""
+        try:
+            # Call CSI Probe method to verify driver is healthy
+            if self.identity_servicer:
+                probe_request = csi_pb2.ProbeRequest()
+                probe_context = type('MockContext', (), {})()
+                self.identity_servicer.Probe(probe_request, probe_context)
+
+                # If probe returns without raising, driver is healthy
+                health_status = {
+                    "status": "healthy",
+                    "service": "vcenter-csi-driver",
+                    "version": VERSION,
+                    "csi_probe": "success"
+                }
+                self.send_response(200)
+            else:
+                health_status = {
+                    "status": "starting",
+                    "service": "vcenter-csi-driver",
+                    "version": VERSION,
+                    "csi_probe": "servicer_not_initialized"
+                }
+                self.send_response(503)
+        except Exception as exc:
+            logger.debug("health.probe failed error=%s", exc)
+            health_status = {
+                "status": "unhealthy",
+                "service": "vcenter-csi-driver",
+                "version": VERSION,
+                "csi_probe": "error",
+                "error": str(exc)
+            }
+            self.send_response(503)
+        
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps(health_status).encode())
+    
+    def log_message(self, format, *args):
+        """Suppress default HTTP logging."""
+        logger.debug("http.request path=%s", args[0] if args else "unknown")
+
+
+def start_metrics_server(port=8000, identity_servicer=None):
+    """Start the metrics HTTP server in a separate thread."""
+    MetricsHandler.identity_servicer = identity_servicer
+    server = HTTPServer(('0.0.0.0', port), MetricsHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    logger.info("metrics.server.started port=%s", port)
+    return server
+
+
 if __name__ == '__main__':
     endpoint = os.environ.get('CSI_ENDPOINT','unix:csi.sock' )
     node_enabled = os.getenv("CSI_NODE", "1")
     controller_enabled = os.getenv("CSI_CONTROLLER", "1")
+    metrics_port = int(os.getenv("METRICS_PORT", "8000"))
+    
     logger.info(
         "server.config vmware_cluster=%s default_datastore=%s datacenter=%s disk_provisioning_type=%s",
         os.getenv("VMWARE_CLUSTER", "<unset>"),
@@ -36,12 +119,16 @@ if __name__ == '__main__':
         os.getenv("VMWARE_DATACENTER", "<unset>"),
         os.getenv("PROVISIONING_TYPE", "eagerZeroedThick"),
     )
-    logger.info("server.start endpoint=%s node_enabled=%s controller_enabled=%s version=%s", endpoint, node_enabled, controller_enabled, VERSION)
+    logger.info("server.start endpoint=%s node_enabled=%s controller_enabled=%s version=%s metrics_port=%s", endpoint, node_enabled, controller_enabled, VERSION, metrics_port)
 
     monolith = grpc.server(futures.ThreadPoolExecutor(max_workers=1))
 
-    # Add identity service - common services between Node and service 
-    csi_pb2_grpc.add_IdentityServicer_to_server( tools.vspherediskidentityservicer.VSphereDiskIdentityServicer(), monolith )
+    # Create and add identity service first (needed for health checks)
+    identity_servicer = tools.vspherediskidentityservicer.VSphereDiskIdentityServicer()
+    csi_pb2_grpc.add_IdentityServicer_to_server(identity_servicer, monolith)
+
+    # Start metrics server with identity servicer for health checks
+    metrics_server = start_metrics_server(port=metrics_port, identity_servicer=identity_servicer)
 
     # Add node service - needed to publishing and unpublishing volumes ( 2 minimum requirements for this setup )
     if os.getenv( "CSI_NODE", "1" ):

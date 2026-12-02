@@ -11,6 +11,7 @@ import glob
 from subprocess import CalledProcessError
 
 import subprocess
+import tools.metrics
 
 from pyVim.connect import SmartConnect, Disconnect
 
@@ -176,6 +177,7 @@ def create_disk( service_instance, content, vmware_folder, storage, datastore, n
     if ( disk != None ):
         ds_name = getattr(datastore, 'name', datastore)
         logger.info("disk.create exists name=%s datastore=%s", name, ds_name)
+        tools.metrics.track_idempotent_operation('disk_create', 'already_exists')
         return disk
 
     spec = vim.vslm.CreateSpec()
@@ -400,7 +402,8 @@ def remove_fcd_from_vm(vm, vdisk, datastore):
     virtual_hdd_spec.device = found
     spec = vim.vm.ConfigSpec()
     spec.deviceChange = [virtual_hdd_spec]
-    WaitForTask(vm.ReconfigVM_Task(spec=spec))
+    with tools.metrics.track_vcenter_task('disk_detach'):
+        WaitForTask(vm.ReconfigVM_Task(spec=spec))
 
     logger.info("vm.disk.detach complete vm=%s unit=%s", vm.name, unit_number)
     

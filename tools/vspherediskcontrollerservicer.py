@@ -1,5 +1,6 @@
 import tools.disks
 import tools.diskmanager
+import tools.metrics
 import csi_pb2
 import csi_pb2_grpc
 import grpc
@@ -15,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
     """Provides methods that implement functionality of route guide server."""
+    
+    @tools.metrics.track_rpc_call('Controller')
     def ControllerGetCapabilities( self,request,context):
         logger.info("controller.get_capabilities")
 
@@ -27,6 +30,8 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
             response.capabilities.append(capability)
 
         return response
+    
+    @tools.metrics.track_rpc_call('Controller')
     def ListVolumes(self,request,context):
         logger.info('controller.list_volumes max_entries=%s starting_token=%s', request.max_entries, request.starting_token)
         folder = os.getenv('VMWARE_FOLDER', 'fcd/').strip()
@@ -111,17 +116,21 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
             next_token=next_token,
         )
         logger.info("controller.list_volumes complete returned=%s next_token=%s", len(response.entries), response.next_token)
+        tools.metrics.track_volume_operation('list', status='success')
+        tools.metrics.set_total_volumes(len(entries))
         return response
 
+    @tools.metrics.track_rpc_call('Controller')
     def ControllerPublishVolume(self,request,context):
         response = csi_pb2.ControllerPublishVolumeResponse()
         return response
 
-        
+    @tools.metrics.track_rpc_call('Controller')
     def ControllerUnpublishVolume(self,request,context):
         response = csi_pb2.ControllerUnpublishVolumeResponse()
         return response
 
+    @tools.metrics.track_rpc_call('Controller')
     def CreateVolume(self, request, context):
         logger.info("controller.create_volume name=%s capacity_bytes=%s", request.name, request.capacity_range.limit_bytes)
         logger.debug("controller.create_volume.request %s", request)
@@ -171,8 +180,12 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         r = csi_pb2.CreateVolumeResponse(volume=x)
         
         obj.createDisk( 'NomadStore/', request.name, size, fs_type=fs_type )
+        tools.metrics.track_volume_operation('create', status='success')
+        tools.metrics.observe_volume_size(size)
         
         return r
+    
+    @tools.metrics.track_rpc_call('Controller')
     def DeleteVolume(self, request, context):
         
         logger.info('controller.delete_volume volume_id=%s', request.volume_id)
@@ -220,8 +233,10 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
                 logger.error("controller.delete_volume failed volume_id=%s error=%s", request.volume_id, exc)
                 context.abort(grpc.StatusCode.INTERNAL, f"Failed to delete volume '{request.volume_id}': {exc}")
 
+        tools.metrics.track_volume_operation('delete', status='success')
         return r
 
+    @tools.metrics.track_rpc_call('Controller')
     def ControllerExpandVolume(self, request, context):
         logger.info("controller.expand_volume volume_id=%s", request.volume_id)
         logger.debug("controller.expand_volume.request %s", request)
@@ -256,11 +271,13 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
             context.abort(grpc.StatusCode.INTERNAL, f"Failed to expand volume '{request.volume_id}': {exc}")
 
         logger.info("controller.expand_volume success volume_id=%s new_size_bytes=%s", request.volume_id, new_size)
+        tools.metrics.track_volume_operation('expand', status='success')
         return csi_pb2.ControllerExpandVolumeResponse(
             capacity_bytes=new_size,
             node_expansion_required=True,
         )
 
+    @tools.metrics.track_rpc_call('Controller')
     def ValidateVolumeCapabilities(self, request, context):
         logger.info("controller.validate_volume volume_id=%s", request.volume_id)
         logger.debug("controller.validate_volume.request %s", request)

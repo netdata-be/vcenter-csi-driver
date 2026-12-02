@@ -2,7 +2,7 @@ ARG BUILD_VERSION
 
 FROM python:3.10-slim-bullseye
 
-RUN pip3 install google-api-python-client grpcio pyvmomi
+RUN pip3 install google-api-python-client grpcio pyvmomi prometheus-client
 
 RUN apt update && apt install -y xfsprogs btrfs-progs && rm -rf /var/lib/apt/lists/*
 

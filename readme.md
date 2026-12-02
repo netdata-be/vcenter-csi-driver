@@ -104,7 +104,9 @@ Control logging verbosity with `LOG_LEVEL`. Supported values are standard Python
 LOG_LEVEL=DEBUG
 ```
 
-On SIGTERM or SIGINT the driver stops accepting RPCs and gives running ones `SHUTDOWN_GRACE_PERIOD` seconds (default `4`) to finish before it exits. Keep it below the Nomad `kill_timeout` (default 5s), otherwise Nomad kills the driver first.
+On SIGTERM, SIGINT, SIGHUP or SIGQUIT the driver stops accepting RPCs and gives running ones `SHUTDOWN_GRACE_PERIOD` seconds (default `4`) to finish before it exits. Keep it below the Nomad `kill_timeout` (default 5s), otherwise Nomad kills the driver first.
+
+Why the driver stopped is in the log: `server.stopping` / `server.stopped reason="received SIGTERM" uptime=...` for a signal, `server.failed reason=...` (exit code 1) when it cannot start, e.g. because the socket cannot be created. A SIGKILL (Nomad after `kill_timeout`, the OOM killer) cannot be caught: then the log just ends without a `server.stopped` line, and Nomad shows the exit code (137).
 
 ```
 SHUTDOWN_GRACE_PERIOD=4

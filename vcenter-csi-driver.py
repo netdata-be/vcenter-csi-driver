@@ -135,12 +135,15 @@ def start_status_logger(interval):
     threading.Thread(target=loop, daemon=True, name="status-logger").start()
 
 
-if __name__ == '__main__':
+def main():
+    started_at = time.time()
+    stop_reason = {"why": "the gRPC server stopped by itself"}
+
     endpoint = os.environ.get('CSI_ENDPOINT','unix:csi.sock' )
     node_enabled = os.getenv("CSI_NODE", "1")
     controller_enabled = os.getenv("CSI_CONTROLLER", "1")
     metrics_port = int(os.getenv("METRICS_PORT", "8000"))
-    
+
     logger.info(
         "server.config vmware_cluster=%s default_datastore=%s datacenter=%s disk_provisioning_type=%s",
         os.getenv("VMWARE_CLUSTER", "<unset>"),
@@ -154,12 +157,29 @@ if __name__ == '__main__':
     # workers only let Identity RPCs (Probe) answer while a disk operation is running.
     monolith = grpc.server(futures.ThreadPoolExecutor(max_workers=4))
 
+    # As PID 1 in a container, Python ignores SIGTERM unless a handler is installed, so
+    # Docker/Nomad would wait for their timeout and then SIGKILL. Stop cleanly instead:
+    # refuse new RPCs and give running ones SHUTDOWN_GRACE_PERIOD seconds to finish.
+    # SIGKILL (Nomad after kill_timeout, the OOM killer) cannot be caught or logged.
+    grace = float(os.getenv("SHUTDOWN_GRACE_PERIOD", "4"))
+
+    def _shutdown(signum, frame):
+        name = signal.Signals(signum).name
+        stop_reason["why"] = f"received {name}"
+        logger.info("server.stopping reason=\"received %s\" grace=%.0fs (running RPCs may finish, new ones are refused)",
+                    name, grace)
+        monolith.stop(grace)
+
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
+            signal.signal(sig, _shutdown)
+
     # Create and add identity service first (needed for health checks)
     identity_servicer = tools.vspherediskidentityservicer.VSphereDiskIdentityServicer()
     csi_pb2_grpc.add_IdentityServicer_to_server(identity_servicer, monolith)
 
     # Start metrics server with identity servicer for health checks
-    metrics_server = start_metrics_server(port=metrics_port, identity_servicer=identity_servicer)
+    start_metrics_server(port=metrics_port, identity_servicer=identity_servicer)
 
     # Add node service - needed to publishing and unpublishing volumes ( 2 minimum requirements for this setup )
     if os.getenv( "CSI_NODE", "1" ):
@@ -167,25 +187,22 @@ if __name__ == '__main__':
 
     # All Controller, this implements volume creation/deletion and other cluster level tasks
     if os.getenv( "CSI_CONTROLLER", "1" ):
-        csi_pb2_grpc.add_ControllerServicer_to_server( tools.vspherediskcontrollerservicer.VSphereDiskControllerServicer(), monolith )  
-    
+        csi_pb2_grpc.add_ControllerServicer_to_server( tools.vspherediskcontrollerservicer.VSphereDiskControllerServicer(), monolith )
+
     monolith.add_insecure_port( endpoint )
     monolith.start()
     logger.info("server.started endpoint=%s", endpoint)
     start_status_logger(float(os.getenv("STATUS_LOG_INTERVAL", "900")))
 
-    # As PID 1 in a container, Python ignores SIGTERM unless a handler is installed, so
-    # Docker/Nomad would wait for their timeout and then SIGKILL. Stop cleanly instead:
-    # refuse new RPCs and give running ones SHUTDOWN_GRACE_PERIOD seconds to finish.
-    grace = float(os.getenv("SHUTDOWN_GRACE_PERIOD", "4"))
-
-    def _shutdown(signum, frame):
-        logger.info("server.stopping signal=%s grace=%.0fs (running RPCs may finish, new ones are refused)",
-                    signal.Signals(signum).name, grace)
-        monolith.stop(grace)
-
-    signal.signal(signal.SIGTERM, _shutdown)
-    signal.signal(signal.SIGINT, _shutdown)
-
     monolith.wait_for_termination()
-    logger.info("server.stopped endpoint=%s", endpoint)
+    logger.info("server.stopped reason=\"%s\" uptime=%s exit_code=0", stop_reason["why"],
+                tools.diskmanager.format_duration(time.time() - started_at))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as exc:
+        # E.g. the socket or metrics port cannot be bound: say so in one line, then the traceback.
+        logger.critical("server.failed reason=\"%s: %s\" exit_code=1", type(exc).__name__, exc, exc_info=True)
+        sys.exit(1)

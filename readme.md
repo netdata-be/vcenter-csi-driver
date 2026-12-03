@@ -454,23 +454,23 @@ Testing creation of a volume is a good sanity test as it requires a functional s
 
 ## Where are the volumes attached?
 
-`nomad volume status <volume>` shows which allocation claims a volume. `csi-volumes` shows which VM the disk is really attached to according to vCenter; the two can differ, e.g. after a VM went down. It is read-only and runs inside a plugin allocation, which already has the vCenter credentials:
+`nomad volume status <volume>` shows which allocation claims a volume. `csi-volumes` shows which VM the disk is really attached to according to vCenter; the two can differ, e.g. after a VM went down. It runs inside a plugin allocation, which already has the vCenter credentials:
 
 ```
 nomad alloc exec -task driver <plugin-alloc-id> csi-volumes
 ```
 
 ```
-VOLUME            SIZE   PROVISIONING      VM        POWER       HOST    UNIT  DISK_MODE               FLAGS
-barman-backups    3000G  eagerZeroedThick  nomad-01  poweredOn   esxi-1  5     independent_persistent  ATTACHED_TO_SEVERAL_VMS
-                                           nomad-04  poweredOff  esxi-2  3     persistent              VM_POWEREDOFF,IN_VM_BACKUPS
-loki-ingester[0]  100G   lazyZeroedThick   nomad-01  poweredOn   esxi-1  4     independent_persistent
-spare             10G    thin              -         -           -       -     -
+VOLUME            SIZE   PROVISIONING      FILE                                       VM        POWER       HOST    UNIT  DISK_MODE               FS_USED        ON_DATASTORE  FLAGS
+barman-backups    3000G  eagerZeroedThick  fcd/0a1b2c3d4e5f60718293a4b5c6d7e8f9.vmdk  nomad-01  poweredOn   esxi-1  5     independent_persistent  1210.4G (40%)  3000G         ATTACHED_TO_SEVERAL_VMS
+                                                                                      nomad-04  poweredOff  esxi-2  3     persistent              -              3000G         VM_POWEREDOFF,IN_VM_BACKUPS
+loki-ingester[0]  100G   thin              fcd/9f8e7d6c5b4a39281706f5e4d3c2b1a0.vmdk  nomad-01  poweredOn   esxi-1  4     independent_persistent  4.7G (5%)      61.2G
+spare             10G    thin              fcd/11223344556677889900aabbccddeeff.vmdk  -         -           -       -     -                       -              -
 
-3 volumes, 2 attached, 1 not attached (datastores: mystore)
+3 volumes, 2 attached, 1 not attached (mystore)
 ```
 
-It lists the volumes on `VMWARE_DATASTORE`; `--datastore <name>` picks another one, `--all-datastores` every datastore the account can see. `--attached` hides volumes that are not attached, `--json` gives JSON. Flags:
+`FILE` is the disk file on the datastore; ESXi errors and the datastore browser show this name, not the volume name. `FS_USED` is what the filesystem in the VM uses, as reported by VMware Tools (open-vm-tools must run in the VM; `-` when the VM is off or Tools does not report it). `ON_DATASTORE` is the space the disk takes on the datastore: the full size for thick disks; for thin disks everything that was ever written, so it stays high after files are deleted unless the filesystem discards freed blocks (`fstrim`, or mount with `discard`). It lists the volumes on `VMWARE_DATASTORE`; `--datastore <name>` picks another one, `--all-datastores` every datastore the account can see. `--attached` hides volumes that are not attached, `--json` gives JSON (with the FCD id). IDs in a datastore's FCD catalog whose disk no longer exists are summarized in one warning per datastore (`-v` lists them). Flags:
 
 | Flag | Meaning |
 |---|---|
@@ -478,6 +478,53 @@ It lists the volumes on `VMWARE_DATASTORE`; `--datastore <name>` picks another o
 | `VM_POWEREDOFF`, `VM_SUSPENDED` | the VM it is attached to is not running |
 | `HOST_NOTRESPONDING`, `HOST_DISCONNECTED` | the VM's host is not connected to vCenter |
 | `IN_VM_BACKUPS` | attached as `persistent`, so VM snapshots and backups include it (see [Disk mode and VM backups](#disk-mode-and-vm-backups)) |
+
+### Detaching by hand
+
+```
+nomad alloc exec -i -t -task driver <plugin-alloc-id> csi-volumes detach <volume> [--vm <vm>]
+nomad alloc exec -i -t -task driver <plugin-alloc-id> csi-volumes detach-vm <vm>
+```
+
+`detach` removes one volume from a VM (`--vm` is required when it is attached to several VMs); `detach-vm` removes every CSI volume (disks in `fcd/`) from one VM and never touches its other disks. Both show what will happen, with a warning per disk, and only continue when you type the volume or VM name (`-i -t` gives `nomad alloc exec` a terminal; `--yes` skips the question for scripts, `--dry-run` only shows the plan).
+
+- A VM that is powered off: safe, nothing can use the disk.
+- The VM this plugin allocation runs on: the command checks whether the device is mounted, used as swap or held by LVM, and refuses if it is (`--force` overrides).
+- Another running VM: the command cannot look inside it and warns that detaching a mounted volume pulls the disk away from a running filesystem (I/O errors, possible data loss). Stop the allocation first, or run the command in the plugin allocation on that VM.
+- The disk files are kept. Nomad is not told: an allocation that claims the volume keeps its claim (`nomad volume status`), and the next publish attaches the volume again. Do not run it while Nomad is moving the volume; the plugin does not coordinate with this command.
+
+### Attaching by hand
+
+```
+nomad alloc exec -i -t -task driver <plugin-alloc-id> csi-volumes attach <volume> --vm <vm> [--disk-mode persistent]
+```
+
+Attaches a volume to a VM outside Nomad, e.g. to look at its data from another VM. It refuses when the volume is attached elsewhere (detach it there first). Nomad does not know about the attachment: a publish on another node detaches it again, and the plugin on that VM detaches it when it restarts (`DETACH_UNUSED_VOLUMES_ON_START`) if it is not mounted. In the VM it is a new SCSI disk; mount it read-only unless you mean to change it (`mount -o ro`, for xfs `-o ro,nouuid`). Detach it again with `csi-volumes detach` when you are done.
+
+### Turning changed block tracking off
+
+```
+nomad alloc exec -i -t -task driver <plugin-alloc-id> csi-volumes cbt-off <volume>
+```
+
+For a volume whose attach fails on its change tracking file (`fcdCbtMismatch`, a `-ctk.vmdk` that cannot be opened). Only for a detached volume. The driver does this itself after such an error; backup software that uses CBT makes a full backup of the disk next time.
+
+### As Nomad actions
+
+The read-only commands can be added to the plugin task as [actions](https://developer.hashicorp.com/nomad/docs/job-specification/action):
+
+```hcl
+action "volumes" {
+  command = "csi-volumes"
+  args    = ["list"]
+}
+```
+
+```
+nomad action -job <plugin-job> -group <group> -task driver [-alloc <id>] volumes
+```
+
+The commands that change something ask for confirmation and are meant for `nomad alloc exec -i -t`.
 
 Be careful with volume name, any CSI related commands ( create, delete volume ) will have an index ( ie volume-235[0] ), but the nomad jobs will not ( ie volume-235 ).
 

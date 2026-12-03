@@ -17,7 +17,7 @@ import sys
 
 import grpc
 import threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 import csi_pb2
 import csi_pb2_grpc
@@ -96,39 +96,67 @@ class MetricsHandler(BaseHTTPRequestHandler):
 def start_metrics_server(port=8000, identity_servicer=None):
     """Start the metrics HTTP server in a separate thread."""
     MetricsHandler.identity_servicer = identity_servicer
-    server = HTTPServer(('0.0.0.0', port), MetricsHandler)
+    # Threaded: a /health call can wait up to VCENTER_PROBE_TIMEOUT and must not block /metrics.
+    server = ThreadingHTTPServer(('0.0.0.0', port), MetricsHandler)
+    server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     logger.info("metrics.server.started port=%s", port)
     return server
 
 
-def log_status(interval):
-    """Log one status line: vCenter state and volume RPCs since the previous line."""
-    status = tools.diskmanager.vcenter_status()
-    rpcs = tools.metrics.take_rpc_summary()
-    duration = tools.diskmanager.format_duration(time.time() - status["since"])
-    line = (
-        f"status vcenter={status['state']} for={duration} "
-        f"volume_rpcs_ok={rpcs['ok']} volume_rpcs_failed={rpcs['failed']} "
-        f"published_since_start={tools.metrics.published_volume_count()} "
-        f"period={tools.diskmanager.format_duration(interval)}"
-    )
-    if status["error"]:
-        line += f" error={status['error']}"
-    logger.info(line)
+class StatusLogger:
+    """Logs a status line when something happened, and otherwise at most once per idle_interval.
+
+    Counters (volume RPCs, vCenter drops) are taken on every check, but only reset when a line
+    is logged, so a logged line covers everything since the previous logged line (`period`).
+    """
+
+    def __init__(self, interval, idle_interval):
+        self.interval = interval
+        self.idle_interval = max(idle_interval, interval)
+        self.last_logged = time.time()
+        self.last_state = None
+        self.pending = {"ok": 0, "failed": 0, "drops": 0}
+
+    def check(self):
+        now = time.time()
+        status = tools.diskmanager.vcenter_status()
+        rpcs = tools.metrics.take_rpc_summary()
+        self.pending["ok"] += rpcs["ok"]
+        self.pending["failed"] += rpcs["failed"]
+        self.pending["drops"] += tools.diskmanager.take_vcenter_drops()
+
+        state = (status["state"], status["error"])
+        changed = state != self.last_state or any(self.pending.values())
+        if not changed and now - self.last_logged < self.idle_interval - 1:
+            return
+
+        line = (
+            f"status vcenter={status['state']} for={tools.diskmanager.format_duration(now - status['since'])} "
+            f"vcenter_drops={self.pending['drops']} "
+            f"volume_rpcs_ok={self.pending['ok']} volume_rpcs_failed={self.pending['failed']} "
+            f"published_since_start={tools.metrics.published_volume_count()} "
+            f"period={tools.diskmanager.format_duration(now - self.last_logged)}"
+        )
+        if status["error"]:
+            line += f" error={status['error']}"
+        logger.info(line)
+        self.last_logged, self.last_state = now, state
+        self.pending = {"ok": 0, "failed": 0, "drops": 0}
 
 
-def start_status_logger(interval):
-    """Log a status line every `interval` seconds as a heartbeat (0 disables it)."""
+def start_status_logger(interval, idle_interval):
+    """Check every `interval` seconds; log a status line on activity, else every `idle_interval` (0 disables)."""
     if interval <= 0:
         return
+    status_logger = StatusLogger(interval, idle_interval)
 
     def loop():
         while True:
             time.sleep(interval)
             try:
-                log_status(interval)
+                status_logger.check()
             except Exception as exc:
                 logger.warning("status.log_failed error=%s", exc)
 
@@ -192,7 +220,8 @@ def main():
     monolith.add_insecure_port( endpoint )
     monolith.start()
     logger.info("server.started endpoint=%s", endpoint)
-    start_status_logger(float(os.getenv("STATUS_LOG_INTERVAL", "900")))
+    start_status_logger(float(os.getenv("STATUS_LOG_INTERVAL", "900")),
+                        float(os.getenv("STATUS_LOG_IDLE_INTERVAL", "3600")))
 
     monolith.wait_for_termination()
     logger.info("server.stopped reason=\"%s\" uptime=%s exit_code=0", stop_reason["why"],

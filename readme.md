@@ -80,10 +80,16 @@ Use this variable to allow insecure certificates
 INSECURE_CERTIFICATE=1
 ```
 
-Maximum time in seconds the CSI `Probe` (and the `/health` endpoint) waits for vCenter before reporting it as unavailable. Keep it below the probe timeout of the orchestrator. Defaults to `2`.
+Maximum time in seconds the CSI `Probe` (and the `/health` endpoint) waits for vCenter before reporting it as unavailable. Nomad probes the plugin every 30 seconds and gives the whole check 30 seconds (`managerFingerprintInterval` in Nomad's `client/pluginmanager/csimanager/instance.go`; this is not in the Nomad documentation). Keep this value well below that. Defaults to `15`.
 
 ```
-VCENTER_PROBE_TIMEOUT=2
+VCENTER_PROBE_TIMEOUT=15
+```
+
+When vCenter becomes unavailable, the driver logs `vcenter.unavailable` as a WARNING. If the outage lasts this many seconds, it logs it again as an ERROR. A short blip that is gone by the next probe therefore never produces an ERROR. Defaults to `60`. Every outage also increments the `csi_driver_vcenter_drops_total` metric.
+
+```
+VCENTER_ERROR_AFTER=60
 ```
 
 After a failed vCenter login (wrong user name or password) the driver does not try to log in again for this many seconds and returns the cached error instead, so it doesn't lock the account. Defaults to `60`.
@@ -92,10 +98,24 @@ After a failed vCenter login (wrong user name or password) the driver does not t
 VCENTER_LOGIN_RETRY_INTERVAL=60
 ```
 
-Interval in seconds of the status line in the log (vCenter state and the number of successful/failed volume RPCs since the previous line). `0` disables it. Defaults to `900` (15 minutes). vCenter changes are logged immediately as `vcenter.connected`, `vcenter.unavailable` and `vcenter.restored`; the `csi_driver_vcenter_up` metric shows the same state.
+The driver writes a status line to the log. It shows:
+- the vCenter state;
+- how often vCenter dropped (`vcenter_drops`);
+- the number of successful and failed volume RPCs since the previous status line.
+
+`STATUS_LOG_INTERVAL` sets how often, in seconds, the driver checks whether there is something to report. `0` disables the status line. Defaults to `900` (15 minutes).
+
+A line is only written in two cases:
+- something happened since the previous line (volume RPCs, a vCenter drop, or a change of state);
+- `STATUS_LOG_IDLE_INTERVAL` seconds have passed without one. That default is `3600` (1 hour), so the line also serves as a heartbeat.
+
+`period` in the line is the time since the previous status line.
+
+vCenter changes are logged immediately as `vcenter.connected`, `vcenter.unavailable` and `vcenter.restored`. The `csi_driver_vcenter_up` metric shows the same state.
 
 ```
 STATUS_LOG_INTERVAL=900
+STATUS_LOG_IDLE_INTERVAL=3600
 ```
 
 Control logging verbosity with `LOG_LEVEL`. Supported values are standard Python levels (e.g. `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`). If unset, the default is `INFO`. Example:

@@ -6,7 +6,6 @@ import csi_pb2
 import csi_pb2_grpc
 import logging
 import tools.logutil
-import os
 import threading
 import time
 from tools.version import VERSION
@@ -70,7 +69,7 @@ class VSphereDiskIdentityServicer(csi_pb2_grpc.IdentityServicer):
         received_at = time.time()
         logger.debug("csi.probe Nomad checks whether the plugin is healthy (checks the vCenter session)")
         try:
-            tools.diskmanager.check_vcenter(timeout=float(os.getenv('VCENTER_PROBE_TIMEOUT', '2')))
+            tools.diskmanager.check_vcenter(timeout=tools.diskmanager.PROBE_TIMEOUT)
         except Exception as exc:
             _set_health(False, exc)
             raise

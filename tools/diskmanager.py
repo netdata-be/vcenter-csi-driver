@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 _session = None  # (service_instance, content)
 _session_lock = threading.Lock()
 
-# After a failed login, don't try again for a while: every probe (~10s) would
+# After a failed login, don't try again for a while: every probe (every 30s) would
 # otherwise hit vCenter with the wrong password and may lock the account.
 _LOGIN_RETRY_INTERVAL = float(os.getenv('VCENTER_LOGIN_RETRY_INTERVAL', '60'))
 _login_failure = None  # (timestamp, VCenterConnectionError)
@@ -35,8 +35,16 @@ _probe_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_na
 _probe_future = None
 _probe_lock = threading.Lock()
 
+# Nomad probes the plugin every 30s and gives the whole check (Probe plus capabilities)
+# 30s (managerFingerprintInterval in Nomad's csimanager). Stay well within that.
+PROBE_TIMEOUT = float(os.getenv('VCENTER_PROBE_TIMEOUT', '15'))
+
+# A short vCenter outage is a warning; it becomes an error once it lasts this long.
+_ERROR_AFTER = float(os.getenv('VCENTER_ERROR_AFTER', '60'))
+
 # vCenter reachability as seen by the driver. Only changes are logged, not every probe.
-_status = {"state": "unknown", "since": time.time(), "error": None}
+# drops: connected -> unavailable transitions since the last take_vcenter_drops().
+_status = {"state": "unknown", "since": time.time(), "error": None, "escalated": False, "drops": 0}
 _status_lock = threading.Lock()
 
 
@@ -52,29 +60,52 @@ def format_duration(seconds):
 
 
 def _set_vcenter_status(ok, error=None):
+    """Record the vCenter state and log changes.
+
+    The first failure is a WARNING: one missed probe is often a blip that is gone by the
+    next one. It is logged again as an ERROR once the outage lasts VCENTER_ERROR_AFTER.
+    """
     now = time.time()
+    host = os.getenv('VMWARE_HOST')
     with _status_lock:
         previous, since, previous_error = _status["state"], _status["since"], _status["error"]
         tools.metrics.vcenter_up.set(1 if ok else 0)
         if ok:
             if previous == "connected":
                 return
-            _status.update(state="connected", since=now, error=None)
-        else:
-            if previous == "unavailable" and previous_error == error:
-                return
-            _status.update(state="unavailable", since=since if previous == "unavailable" else now, error=error)
-    host = os.getenv('VMWARE_HOST')
-    if ok and previous == "unavailable":
-        logger.info("vcenter.restored host=%s after=%s", host, format_duration(now - since))
-    elif not ok:
-        logger.error("vcenter.unavailable host=%s error=%s", host, error)
+            _status.update(state="connected", since=now, error=None, escalated=False)
+            if previous == "unavailable":
+                logger.info("vcenter.restored host=%s after=%s", host, format_duration(now - since))
+            return
+        if previous != "unavailable":
+            if previous == "connected":
+                _status["drops"] += 1
+                tools.metrics.vcenter_drops_total.inc()
+            _status.update(state="unavailable", since=now, error=error, escalated=False)
+            logger.warning("vcenter.unavailable host=%s error=%s (an error follows if this lasts %s)",
+                           host, error, format_duration(_ERROR_AFTER))
+            return
+        _status["error"] = error
+        lasting = now - since
+        if lasting >= _ERROR_AFTER and not _status["escalated"]:
+            _status["escalated"] = True
+            logger.error("vcenter.unavailable host=%s for=%s error=%s", host, format_duration(lasting), error)
+        elif error != previous_error:
+            level = logging.ERROR if _status["escalated"] else logging.WARNING
+            logger.log(level, "vcenter.unavailable host=%s for=%s error=%s", host, format_duration(lasting), error)
 
 
 def vcenter_status():
     """Snapshot of the vCenter status: {'state': 'unknown'|'connected'|'unavailable', 'since': ts, 'error': str|None}."""
     with _status_lock:
-        return dict(_status)
+        return {k: _status[k] for k in ("state", "since", "error")}
+
+
+def take_vcenter_drops():
+    """Number of times vCenter went from connected to unavailable since the previous call, and reset."""
+    with _status_lock:
+        drops, _status["drops"] = _status["drops"], 0
+        return drops
 
 
 def _login_hints(user, password):

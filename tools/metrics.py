@@ -154,6 +154,12 @@ vcenter_up = Gauge(
     registry=REGISTRY,
 )
 
+vcenter_drops_total = Counter(
+    'csi_driver_vcenter_drops_total',
+    'Number of times the vCenter connection went from up to down',
+    registry=REGISTRY,
+)
+
 # Calls Nomad makes all the time; left out of the periodic status summary.
 ROUTINE_RPCS = {
     "Probe", "GetPluginInfo", "GetPluginCapabilities",

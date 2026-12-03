@@ -11,6 +11,7 @@ import time
 
 from tools.disks import create_disk, remove_disk,remove_fcd_from_vm,prepare_disk,get_obj,find_disk,add_fcd_to_vm,getDeviceName,mount_fcd,umount_fcd,attached_unit,mount_targets_of,detach_unused_volumes
 import tools.metrics
+import tools.disks
 from tools.errors import VCenterConnectionError
 import tools.errors
 
@@ -231,7 +232,7 @@ class DiskManager():
         self.storage = self.content.vStorageObjectManager
         self.datastore_name = datastore_name or os.getenv('VMWARE_DATASTORE')
         self.datastore = None
-        self.provisioning_type = provisioning_type or os.getenv("PROVISIONING_TYPE", "eagerZeroedThick")
+        self.provisioning_type = provisioning_type  # resolved when a disk is created
         if self.datastore_name:
             self.datastore = self._get_datastore(self.datastore_name)
             logger.debug("datastore.init datastore=%s vm=%s", getattr(self.datastore, 'name', self.datastore_name), self.hostname)
@@ -327,7 +328,7 @@ class DiskManager():
     @tools.metrics.track_disk_operation('create')
     def createDisk(self, folder, name, size, fs_type=None ):
         datastore = self._require_datastore()
-        disk = create_disk( self.service_instance, self.content, os.getenv('VMWARE_FOLDER', 'fcd/'), self.storage, datastore, name, size, provisioning_type=self.provisioning_type )
+        disk = create_disk( self.service_instance, self.content, os.getenv('VMWARE_FOLDER', 'fcd/'), self.storage, datastore, name, size, provisioning_type=tools.disks.provisioning_type(self.provisioning_type) )
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         prepare_disk( vm, datastore, disk, fs_type )
 

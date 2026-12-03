@@ -4,6 +4,7 @@ import tools.vspheredisknodeservicer
 import tools.vspherediskcontrollerservicer
 import tools.vspherediskidentityservicer
 import tools.diskmanager
+import tools.disks
 import tools.concurrency
 import tools.metrics
 import tools.errors
@@ -190,6 +191,14 @@ def start_unused_volume_cleanup(attempts=10, retry_delay=30):
     threading.Thread(target=run, daemon=True, name="volume-cleanup").start()
 
 
+def _provisioning_for_log():
+    """Default provisioning type for the startup line; an invalid PROVISIONING_TYPE is shown as such."""
+    try:
+        return tools.disks.provisioning_type()
+    except ValueError:
+        return f"invalid({os.getenv('PROVISIONING_TYPE')})"
+
+
 def _enabled(name, default="1"):
     """True unless the variable is set to 0/false/no/off or empty."""
     return os.getenv(name, default).strip().lower() not in ("", "0", "false", "no", "off")
@@ -247,7 +256,7 @@ def main():
                 "cluster=%s datacenter=%s datastore=%s provisioning=%s",
                 VERSION, endpoint, ",".join(services), metrics_port,
                 os.getenv("VMWARE_CLUSTER", "-"), os.getenv("VMWARE_DATACENTER", "-"),
-                os.getenv("VMWARE_DATASTORE", "-"), os.getenv("PROVISIONING_TYPE", "eagerZeroedThick"))
+                os.getenv("VMWARE_DATASTORE", "-"), _provisioning_for_log())
     if "node" in services and _enabled("DETACH_UNUSED_VOLUMES_ON_START"):
         start_unused_volume_cleanup()
     start_status_logger(float(os.getenv("STATUS_LOG_INTERVAL", "900")),

@@ -22,6 +22,34 @@ tools.logutil.setup_logging()
 logger = logging.getLogger(__name__)
 
 
+DEFAULT_PROVISIONING_TYPE = "lazyZeroedThick"
+
+# vSphere accepts exactly thin, lazyZeroedThick and eagerZeroedThick; accept common spellings too.
+_PROVISIONING_TYPES = {
+    "thin": "thin",
+    "thick": "lazyZeroedThick",
+    "lazy": "lazyZeroedThick",
+    "lazyzeroed": "lazyZeroedThick",
+    "lazyzeroedthick": "lazyZeroedThick",
+    "eager": "eagerZeroedThick",
+    "eagerzeroed": "eagerZeroedThick",
+    "eagerzeroedthick": "eagerZeroedThick",
+}
+
+
+def provisioning_type(value=None):
+    """The vSphere provisioning type for `value`, else PROVISIONING_TYPE, else lazyZeroedThick.
+
+    Raises ValueError for an unknown value, so a typo fails before anything is created.
+    """
+    raw = (value or os.getenv("PROVISIONING_TYPE") or DEFAULT_PROVISIONING_TYPE).strip()
+    key = raw.lower().replace("_", "").replace("-", "").replace(" ", "")
+    if key not in _PROVISIONING_TYPES:
+        raise ValueError(f"Unknown provisioning_type '{raw}': use thin, lazyZeroedThick (or thick) "
+                         f"or eagerZeroedThick")
+    return _PROVISIONING_TYPES[key]
+
+
 class FileLockedException(Exception):
     """VMDK is locked by a stale VMX process (typically after a power failure)."""
 
@@ -414,7 +442,7 @@ def remove_disk( content,storage,datastore, name):
                 return
             raise
 
-def create_disk( service_instance, content, vmware_folder, storage, datastore, name, size, provisioning_type="eagerZeroedThick"):
+def create_disk( service_instance, content, vmware_folder, storage, datastore, name, size, provisioning_type=DEFAULT_PROVISIONING_TYPE):
 
     disk = find_disk(content,storage,datastore,name)
     

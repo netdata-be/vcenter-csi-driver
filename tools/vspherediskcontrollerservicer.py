@@ -160,7 +160,10 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
 
         params = {k.lower(): v for k, v in request.parameters.items()}
         datastore_name = params.get("vmware_datastore") or params.get("datastore")
-        provisioning_type = params.get("provisioning_type") or os.getenv("PROVISIONING_TYPE", "eagerZeroedThick")
+        try:
+            provisioning_type = tools.disks.provisioning_type(params.get("provisioning_type"))
+        except ValueError as exc:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
 
         fs_type = None
         multi_writer = False
@@ -175,7 +178,7 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
                     context.abort(grpc.StatusCode.INVALID_ARGUMENT, "MULTI_NODE_MULTI_WRITER requires fs_type=xfs")
             if fs_type is None and fs_candidate:
                 fs_type = fs_candidate
-        if multi_writer and provisioning_type.lower() != "eagerzeroedthick":
+        if multi_writer and provisioning_type != "eagerZeroedThick":
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "MULTI_NODE_MULTI_WRITER requires provisioning_type=eagerZeroedThick")
         logger.debug("volume.create volume=%s fs=%s provisioning=%s multi_writer=%s datastore=%s", request.name, fs_type or "<default>", provisioning_type, multi_writer, datastore_name or "<default>")
 

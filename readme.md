@@ -174,13 +174,19 @@ You can override the datastore per volume by setting the CSI parameters block:
 ```
 parameters {
   vmware_datastore = "mystore"
-  provisioning_type = "eagerZeroedThick"
+  provisioning_type = "lazyZeroedThick"
 }
 ```
 
-`provisioning_type` defaults to the `PROVISIONING_TYPE` environment variable (`eagerZeroedThick` by default) and can be overridden per volume via the parameters block.
+`provisioning_type` defaults to the `PROVISIONING_TYPE` environment variable (`lazyZeroedThick` by default) and can be overridden per volume via the parameters block. It only applies when a volume is created; existing volumes keep their type.
 
-Supported `provisioning_type` values (VMware): `eagerZeroedThick` (required for multi-writer), `thick` (lazy zeroed), `thin`.
+| Value | Space on the datastore | Blocks zeroed | Notes |
+|---|---|---|---|
+| `thin` | grows with the data written | on first write | can overcommit the datastore |
+| `lazyZeroedThick` (default, alias `thick`) | reserved at creation | on first write | created instantly |
+| `eagerZeroedThick` | reserved at creation | at creation | required for `MULTI_NODE_MULTI_WRITER`; creation can take long without VAAI |
+
+An unknown value is refused with `INVALID_ARGUMENT` before anything is created.
 
 
 # Pre-requisites

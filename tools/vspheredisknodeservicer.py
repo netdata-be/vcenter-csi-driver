@@ -67,8 +67,8 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
             raise
         except Exception as exc:
             logger.debug("volume.unpublish failed volume=%s", request.volume_id, exc_info=True)
-            context.abort(grpc.StatusCode.INTERNAL, f"Failed to unpublish volume: {exc}")
-        tools.metrics.track_volume_operation('unpublish', status='success')
+            context.abort(grpc.StatusCode.INTERNAL, f"Failed to unpublish volume: {tools.errors.describe(exc)}")
+        tools.metrics.track_volume_operation('unpublish', status='success', target_path=request.target_path)
         return csi_pb2.NodeUnpublishVolumeResponse()
         
     @tools.metrics.track_rpc_call('Node')
@@ -90,7 +90,7 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
         try:
             resolved_fs = tools.disks._resolve_fs_type(fs_input)
         except ValueError as exc:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, tools.errors.describe(exc))
 
         multi_writer = request.volume_capability.access_mode.mode == csi_pb2.VolumeCapability.AccessMode.MULTI_NODE_MULTI_WRITER
         if multi_writer and not tools.disks._supports_multi_writer(resolved_fs):
@@ -107,13 +107,13 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
         try:
             obj.mountDisk( request.volume_id, request.target_path, fs_type=fs_type, mount_flags=mount_flags, multi_writer=multi_writer, grpc_context=context )
         except FileNotFoundError as exc:
-            context.abort(grpc.StatusCode.NOT_FOUND, str(exc))
+            context.abort(grpc.StatusCode.NOT_FOUND, tools.errors.describe(exc))
         except ValueError as exc:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, tools.errors.describe(exc))
         except tools.disks.FileLockedException as exc:
-            context.abort(grpc.StatusCode.ABORTED, f"Failed to publish volume: {exc}")
+            context.abort(grpc.StatusCode.ABORTED, f"Failed to publish volume: {tools.errors.describe(exc)}")
         except tools.disks.VolumeInUseError as exc:
-            context.abort(grpc.StatusCode.FAILED_PRECONDITION, f"Failed to publish volume: {exc}")
+            context.abort(grpc.StatusCode.FAILED_PRECONDITION, f"Failed to publish volume: {tools.errors.describe(exc)}")
         except vim.fault.InvalidState as exc:
             for fault_msg in getattr(exc, 'faultMessage', []):
                 if fault_msg.key == 'vim.hostd.vmsvc.cbt.fcdCbtMismatch':
@@ -124,11 +124,11 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
                         f"Change Block Tracking was disabled on the disk automatically and the attach was retried, "
                         f"but it still failed. Check the vCenter tasks of the VM for the underlying error."
                     )
-            context.abort(grpc.StatusCode.INTERNAL, f"Failed to publish volume: {exc}")
+            context.abort(grpc.StatusCode.INTERNAL, f"Failed to publish volume: {tools.errors.describe(exc)}")
         except Exception as exc:
             logger.debug("volume.publish failed volume=%s", request.volume_id, exc_info=True)
-            context.abort(grpc.StatusCode.INTERNAL, f"Failed to publish volume: {exc}")
-        tools.metrics.track_volume_operation('publish', status='success')
+            context.abort(grpc.StatusCode.INTERNAL, f"Failed to publish volume: {tools.errors.describe(exc)}")
+        tools.metrics.track_volume_operation('publish', status='success', target_path=request.target_path)
         return csi_pb2.NodePublishVolumeResponse()
     
     @tools.metrics.track_rpc_call('Node')
@@ -190,7 +190,7 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
                 try:
                     tools.disks.rescan_disk(unit_number)
                 except Exception as exc:
-                    logger.warning("volume.grow rescan_failed volume=%s device=%s error=%s (the filesystem may not see the new size)", request.volume_id, device, exc)
+                    logger.warning("volume.grow rescan_failed volume=%s device=%s error=%s (the filesystem may not see the new size)", request.volume_id, device, tools.errors.describe(exc))
             else:
                 logger.warning("volume.grow rescan_skipped volume=%s device=%s reason=unit_out_of_range", request.volume_id, device)
         else:

@@ -6,6 +6,7 @@ import tools.vspherediskidentityservicer
 import tools.diskmanager
 import tools.concurrency
 import tools.metrics
+import tools.errors
 
 import logging
 import tools.logutil
@@ -178,7 +179,7 @@ def start_unused_volume_cleanup(attempts=10, retry_delay=30):
             try:
                 detached, in_use, skipped = cleanup()
             except Exception as exc:
-                logger.warning("volume.cleanup failed attempt=%d/%d error=%s%s", attempt, attempts, exc,
+                logger.warning("volume.cleanup failed attempt=%d/%d error=%s%s", attempt, attempts, tools.errors.describe(exc),
                                f" retry_in={retry_delay}s" if attempt < attempts else " (giving up)")
                 if attempt < attempts:
                     time.sleep(retry_delay)

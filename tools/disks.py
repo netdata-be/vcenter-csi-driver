@@ -14,6 +14,7 @@ from subprocess import CalledProcessError
 
 import subprocess
 import tools.metrics
+import tools.errors
 
 from pyVim.connect import SmartConnect, Disconnect
 
@@ -304,7 +305,7 @@ def find_disk( content, storage, datastore, name, raw = False):
                 candidate = storage.RetrieveVStorageObject(datastore=datastore, id=i)
             except vim.fault.VimFault as exc:
                 # One broken or just-deleted disk must not hide the others.
-                logger.debug("volume.find skip id=%s datastore=%s error=%s", getattr(i, 'id', i), ds_name, exc)
+                logger.debug("volume.find skip id=%s datastore=%s error=%s", getattr(i, 'id', i), ds_name, tools.errors.describe(exc))
                 continue
             _disk_id_cache[_cache_key(datastore, candidate.config.name)] = i
             if candidate.config.name == name:
@@ -329,7 +330,7 @@ def _delete_fcd_snapshots(storage, disk_id, datastore, name, ds_name):
         snapshot_info = storage.RetrieveSnapshotInfo(id=disk_id, datastore=datastore)
         snapshots = getattr(snapshot_info, 'snapshots', None) or []
     except Exception as exc:
-        logger.warning("volume.delete snapshot_list_failed volume=%s datastore=%s error=%s (deleting without removing snapshots first)", name, ds_name, exc)
+        logger.warning("volume.delete snapshot_list_failed volume=%s datastore=%s error=%s (deleting without removing snapshots first)", name, ds_name, tools.errors.describe(exc))
         return
 
     if not snapshots:
@@ -409,7 +410,7 @@ def remove_disk( content,storage,datastore, name):
             raise
         except Exception as exc:
             if find_disk(content, storage, datastore, name, True) is None:
-                logger.warning("volume.delete error_ignored volume=%s datastore=%s reason=disk_is_gone_anyway error=%s", name, ds_name, exc)
+                logger.warning("volume.delete error_ignored volume=%s datastore=%s reason=disk_is_gone_anyway error=%s", name, ds_name, tools.errors.describe(exc))
                 return
             raise
 
@@ -835,7 +836,7 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_c
                     unlocked, owner_name = _force_unlock_disk(content, vdisk.config.backing.filePath, exclude_vm=vm)
                 except Exception as unlock_exc:
                     logger.error("volume.unlock failed vm=%s backing=%s error=%s",
-                                 vm.name, vdisk.config.backing.filePath, unlock_exc)
+                                 vm.name, vdisk.config.backing.filePath, tools.errors.describe(unlock_exc))
                     unlocked, owner_name = False, None
 
                 if unlocked:

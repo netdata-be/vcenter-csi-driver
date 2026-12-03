@@ -87,7 +87,7 @@ csi_driver_volume_operations_total{operation="delete",status="error"} 1
 ```
 
 #### `csi_driver_active_volumes` (Gauge)
-Number of currently active volumes.
+Number of volumes this driver run published on this node and that are still published (counted per target path; volumes published before a restart are not included).
 
 **Example**:
 ```

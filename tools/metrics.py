@@ -56,15 +56,16 @@ disk_operation_duration_seconds = Histogram(
     buckets=(0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0)
 )
 
-# Active volumes gauge - tracks volumes currently mounted on this node.
-# Resets to 0 on driver restart; clamped to 0 so it never goes negative.
+# Active volumes gauge - volumes this driver run published on this node and that were not
+# unpublished since. Keyed by target path, so an unpublish after a failed publish (Nomad
+# always cleans up) or for a volume published before a restart does not lower it.
 active_volumes = Gauge(
     'csi_driver_active_volumes',
     'Number of volumes currently mounted on this node (resets on restart)',
     registry=REGISTRY
 )
 _active_volumes_lock = threading.Lock()
-_active_volumes_count = 0
+_published_targets = set()
 
 # Total volumes gauge - set by ListVolumes to reflect the controller-level inventory
 total_volumes = Gauge(
@@ -185,9 +186,9 @@ def take_rpc_summary():
 
 
 def published_volume_count():
-    """Volumes published on this node since the driver started (not persisted across restarts)."""
+    """Volumes this driver run published on this node and that are still published."""
     with _active_volumes_lock:
-        return _active_volumes_count
+        return len(_published_targets)
 
 
 _CALLER_ERRORS = {"INVALID_ARGUMENT", "NOT_FOUND", "ALREADY_EXISTS", "OUT_OF_RANGE", "CANCELLED"}
@@ -339,21 +340,19 @@ def track_disk_operation(operation_name):
     return decorator
 
 
-def track_volume_operation(operation_name, status='success'):
-    """Record volume operation metric."""
-    global _active_volumes_count
+def track_volume_operation(operation_name, status='success', target_path=None):
+    """Record volume operation metric; publish/unpublish pass the target path."""
     volume_operations_total.labels(
         operation=operation_name,
         status=status
     ).inc()
-    if status == 'success':
+    if status == 'success' and target_path and operation_name in ('publish', 'unpublish'):
         with _active_volumes_lock:
             if operation_name == 'publish':
-                _active_volumes_count += 1
-            elif operation_name == 'unpublish':
-                # Clamp to 0: unpublish can arrive for volumes published before a restart
-                _active_volumes_count = max(0, _active_volumes_count - 1)
-            active_volumes.set(_active_volumes_count)
+                _published_targets.add(target_path)
+            else:
+                _published_targets.discard(target_path)
+            active_volumes.set(len(_published_targets))
 
 
 def set_total_volumes(count):

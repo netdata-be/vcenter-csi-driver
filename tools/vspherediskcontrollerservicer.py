@@ -72,14 +72,14 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
             try:
                 identifiers = storage.ListVStorageObject(datastore=datastore)
             except Exception as exc:
-                logger.error("volume.list datastore_failed datastore=%s error=%s (its volumes are missing from the answer)", ds_name, exc)
+                logger.error("volume.list datastore_failed datastore=%s error=%s (its volumes are missing from the answer)", ds_name, tools.errors.describe(exc))
                 continue
 
             for identifier in identifiers:
                 try:
                     obj = storage.RetrieveVStorageObject(datastore=datastore, id=identifier)
                 except Exception as exc:
-                    logger.warning("volume.list retrieve_failed id=%s datastore=%s error=%s (skipped)", identifier, ds_name, exc)
+                    logger.warning("volume.list retrieve_failed id=%s datastore=%s error=%s (skipped)", identifier, ds_name, tools.errors.describe(exc))
                     continue
 
                 backing_path = getattr(getattr(obj.config, "backing", None), "filePath", "")
@@ -185,7 +185,7 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         except tools.errors.VCenterConnectionError:
             raise
         except Exception as exc:
-            logger.debug("volume.create datastore_lookup_failed volume=%s error=%s", request.name, exc)
+            logger.debug("volume.create datastore_lookup_failed volume=%s error=%s", request.name, tools.errors.describe(exc))
         if obj is None or not obj.datastore:
             # Aborting outside the try: context.abort raises, and that must not be caught above.
             if obj is not None:
@@ -236,7 +236,7 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
             if disk_missing:
                 logger.warning("volume.delete permission_error_ignored volume=%s reason=disk_is_gone_anyway", request.volume_id)
             else:
-                context.abort(grpc.StatusCode.PERMISSION_DENIED, str(exc))
+                context.abort(grpc.StatusCode.PERMISSION_DENIED, tools.errors.describe(exc))
         except Exception as exc:
             # If the disk is gone after the error, treat as a successful, idempotent delete.
             try:
@@ -251,9 +251,9 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
                 disk_missing = False
 
             if disk_missing:
-                logger.warning("volume.delete error_ignored volume=%s reason=disk_is_gone_anyway error=%s", request.volume_id, exc)
+                logger.warning("volume.delete error_ignored volume=%s reason=disk_is_gone_anyway error=%s", request.volume_id, tools.errors.describe(exc))
             else:
-                context.abort(grpc.StatusCode.INTERNAL, f"Failed to delete volume '{request.volume_id}': {exc}")
+                context.abort(grpc.StatusCode.INTERNAL, f"Failed to delete volume '{request.volume_id}': {tools.errors.describe(exc)}")
 
         tools.metrics.track_volume_operation('delete', status='success')
         return r
@@ -286,11 +286,11 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         try:
             new_size = manager.expandDisk(request.volume_id, requested)
         except FileNotFoundError as exc:
-            context.abort(grpc.StatusCode.NOT_FOUND, str(exc))
+            context.abort(grpc.StatusCode.NOT_FOUND, tools.errors.describe(exc))
         except ValueError as exc:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, tools.errors.describe(exc))
         except Exception as exc:
-            context.abort(grpc.StatusCode.INTERNAL, f"Failed to expand volume '{request.volume_id}': {exc}")
+            context.abort(grpc.StatusCode.INTERNAL, f"Failed to expand volume '{request.volume_id}': {tools.errors.describe(exc)}")
 
         logger.info("volume.expand done volume=%s size=%s (the node grows the filesystem next)", request.volume_id, tools.logutil.format_bytes(new_size))
         tools.metrics.track_volume_operation('expand', status='success')
@@ -319,11 +319,11 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
             manager = tools.diskmanager.DiskManager(datastore_name=datastore_name)
             _, disk = manager._ensure_datastore_for_volume(request.volume_id)
         except FileNotFoundError as exc:
-            context.abort(grpc.StatusCode.NOT_FOUND, str(exc))
+            context.abort(grpc.StatusCode.NOT_FOUND, tools.errors.describe(exc))
         except tools.errors.VCenterConnectionError:
             raise
         except Exception as exc:
-            context.abort(grpc.StatusCode.INTERNAL, f"Failed to validate volume '{request.volume_id}': {exc}")
+            context.abort(grpc.StatusCode.INTERNAL, f"Failed to validate volume '{request.volume_id}': {tools.errors.describe(exc)}")
 
         if disk is None:
             context.abort(grpc.StatusCode.NOT_FOUND, f"Volume '{request.volume_id}' not found")

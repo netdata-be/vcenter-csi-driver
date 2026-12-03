@@ -12,6 +12,7 @@ import time
 from tools.disks import create_disk, remove_disk,remove_fcd_from_vm,prepare_disk,get_obj,find_disk,add_fcd_to_vm,getDeviceName,mount_fcd,umount_fcd,attached_unit,mount_targets_of,detach_unused_volumes
 import tools.metrics
 from tools.errors import VCenterConnectionError
+import tools.errors
 
 import grpc
 
@@ -158,7 +159,7 @@ def _session_is_valid(content):
     try:
         return content.sessionManager.currentSession is not None
     except Exception as exc:
-        logger.debug("vcenter.session check_failed error=%s", exc)
+        logger.debug("vcenter.session check_failed error=%s", tools.errors.describe(exc))
         return False
 
 
@@ -247,7 +248,7 @@ class DiskManager():
         except RuntimeError as exc:
             # Listing all datastores is only needed for the error message.
             available = self._available_datastores_str()
-            logger.error("datastore.not_found datastore=%s available=%s error=%s", datastore_name, available, exc)
+            logger.error("datastore.not_found datastore=%s available=%s error=%s", datastore_name, available, tools.errors.describe(exc))
             raise ValueError(f"Datastore '{datastore_name}' not found. Available datastores: {available}") from exc
         self.datastore_name = getattr(datastore, 'name', datastore_name)
         return datastore
@@ -272,7 +273,7 @@ class DiskManager():
         try:
             names = [getattr(ds, 'name', str(ds)) for ds in self._list_datastores()]
         except Exception as exc:
-            logger.warning("datastore.list_failed error=%s", exc)
+            logger.warning("datastore.list_failed error=%s", tools.errors.describe(exc))
             names = []
         return ", ".join(names) if names else "<none>"
 
@@ -283,7 +284,7 @@ class DiskManager():
         try:
             return get_obj(self.content, [vim.Datacenter], datacenter_name)
         except Exception as exc:
-            logger.error("datastore.datacenter_not_found datacenter=%s error=%s", datacenter_name, exc)
+            logger.error("datastore.datacenter_not_found datacenter=%s error=%s", datacenter_name, tools.errors.describe(exc))
             raise ValueError(f"Datacenter '{datacenter_name}' not found")
 
     def _find_datastore_for_volume(self, volume_name):
@@ -293,7 +294,7 @@ class DiskManager():
             try:
                 disk = find_disk(self.content, self.storage, datastore, volume_name)
             except Exception as exc:
-                logger.warning("datastore.scan_failed volume=%s datastore=%s error=%s (skipping this datastore)", volume_name, getattr(datastore, 'name', datastore), exc)
+                logger.warning("datastore.scan_failed volume=%s datastore=%s error=%s (skipping this datastore)", volume_name, getattr(datastore, 'name', datastore), tools.errors.describe(exc))
                 continue
             if disk:
                 logger.debug("datastore.resolved volume=%s datastore=%s", volume_name, getattr(datastore, 'name', datastore))
@@ -307,7 +308,7 @@ class DiskManager():
             try:
                 disk = find_disk(self.content, self.storage, self.datastore, volume_name)
             except Exception as exc:
-                logger.warning("datastore.scan_failed volume=%s datastore=%s error=%s (trying the other datastores)", volume_name, getattr(self.datastore, 'name', self.datastore), exc)
+                logger.warning("datastore.scan_failed volume=%s datastore=%s error=%s (trying the other datastores)", volume_name, getattr(self.datastore, 'name', self.datastore), tools.errors.describe(exc))
             if disk:
                 return self.datastore, disk
 
@@ -385,7 +386,7 @@ class DiskManager():
         except Exception as exc:
             expanded_bytes = _current_capacity_bytes()
             if expanded_bytes is not None and expanded_bytes >= requested_bytes_aligned:
-                logger.warning("volume.expand error_ignored volume=%s size=%s reason=disk_was_expanded_anyway error=%s", name, tools.logutil.format_bytes(expanded_bytes), exc)
+                logger.warning("volume.expand error_ignored volume=%s size=%s reason=disk_was_expanded_anyway error=%s", name, tools.logutil.format_bytes(expanded_bytes), tools.errors.describe(exc))
                 return expanded_bytes
             raise
 
@@ -440,5 +441,5 @@ def available_datastores_str_safe():
         helper = DiskManager(datastore_name=None)
         return helper._available_datastores_str()
     except Exception as exc:
-        logger.warning("datastore.list_failed error=%s", exc)
+        logger.warning("datastore.list_failed error=%s", tools.errors.describe(exc))
         return "<unknown>"

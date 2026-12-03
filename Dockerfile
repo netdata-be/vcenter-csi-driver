@@ -36,4 +36,8 @@ RUN mkdir -p /entrypoint.py/tools/
 COPY *.py /entrypoint.py/
 COPY tools/*.py /entrypoint.py/tools/
 
+# `csi-volumes`: where the volumes are attached according to vCenter (run with nomad alloc exec).
+RUN printf '#!/bin/sh\nexec python3 /entrypoint.py/csi-volumes.py "$@"\n' > /usr/local/bin/csi-volumes \
+    && chmod 755 /usr/local/bin/csi-volumes
+
 CMD ["python3", "/entrypoint.py/vcenter-csi-driver.py"]

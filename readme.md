@@ -452,6 +452,33 @@ ATTACH_WHEN_OWNER_UNREACHABLE=0
 
 Testing creation of a volume is a good sanity test as it requires a functional setup to connect to the disk and format it.
 
+## Where are the volumes attached?
+
+`nomad volume status <volume>` shows which allocation claims a volume. `csi-volumes` shows which VM the disk is really attached to according to vCenter; the two can differ, e.g. after a VM went down. It is read-only and runs inside a plugin allocation, which already has the vCenter credentials:
+
+```
+nomad alloc exec -task driver <plugin-alloc-id> csi-volumes
+```
+
+```
+VOLUME            SIZE   PROVISIONING      VM        POWER       HOST    UNIT  DISK_MODE               FLAGS
+barman-backups    3000G  eagerZeroedThick  nomad-01  poweredOn   esxi-1  5     independent_persistent  ATTACHED_TO_SEVERAL_VMS
+                                           nomad-04  poweredOff  esxi-2  3     persistent              VM_POWEREDOFF,IN_VM_BACKUPS
+loki-ingester[0]  100G   lazyZeroedThick   nomad-01  poweredOn   esxi-1  4     independent_persistent
+spare             10G    thin              -         -           -       -     -
+
+3 volumes, 2 attached, 1 not attached (datastores: mystore)
+```
+
+It lists the volumes on `VMWARE_DATASTORE`; `--datastore <name>` picks another one, `--all-datastores` every datastore the account can see. `--attached` hides volumes that are not attached, `--json` gives JSON. Flags:
+
+| Flag | Meaning |
+|---|---|
+| `ATTACHED_TO_SEVERAL_VMS` | a single-writer volume is in the configuration of more than one VM |
+| `VM_POWEREDOFF`, `VM_SUSPENDED` | the VM it is attached to is not running |
+| `HOST_NOTRESPONDING`, `HOST_DISCONNECTED` | the VM's host is not connected to vCenter |
+| `IN_VM_BACKUPS` | attached as `persistent`, so VM snapshots and backups include it (see [Disk mode and VM backups](#disk-mode-and-vm-backups)) |
+
 Be careful with volume name, any CSI related commands ( create, delete volume ) will have an index ( ie volume-235[0] ), but the nomad jobs will not ( ie volume-235 ).
 
 If you are stuck, please use the issue tracker to log any issues you find.

@@ -257,6 +257,9 @@ def main():
                 VERSION, endpoint, ",".join(services), metrics_port,
                 os.getenv("VMWARE_CLUSTER", "-"), os.getenv("VMWARE_DATACENTER", "-"),
                 os.getenv("VMWARE_DATASTORE", "-"), _provisioning_for_log())
+    if os.getenv("VMWARE_FOLDER"):
+        logger.warning("config.ignored VMWARE_FOLDER=%s (vSphere always creates volumes in fcd/ and ListVolumes "
+                       "returns every volume on the datastore; remove it from the job)", os.getenv("VMWARE_FOLDER"))
     if "node" in services and _enabled("DETACH_UNUSED_VOLUMES_ON_START"):
         start_unused_volume_cleanup()
     start_status_logger(float(os.getenv("STATUS_LOG_INTERVAL", "900")),

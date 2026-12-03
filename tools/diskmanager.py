@@ -328,7 +328,7 @@ class DiskManager():
     @tools.metrics.track_disk_operation('create')
     def createDisk(self, folder, name, size, fs_type=None ):
         datastore = self._require_datastore()
-        disk = create_disk( self.service_instance, self.content, os.getenv('VMWARE_FOLDER', 'fcd/'), self.storage, datastore, name, size, provisioning_type=tools.disks.provisioning_type(self.provisioning_type) )
+        disk = create_disk( self.service_instance, self.content, self.storage, datastore, name, size, provisioning_type=tools.disks.provisioning_type(self.provisioning_type) )
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         prepare_disk( vm, datastore, disk, fs_type )
 

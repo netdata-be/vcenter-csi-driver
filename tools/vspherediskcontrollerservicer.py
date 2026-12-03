@@ -39,10 +39,6 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
     @tools.concurrency.serialized
     def ListVolumes(self,request,context):
         logger.debug('volume.list max_entries=%s starting_token=%s', request.max_entries, request.starting_token or '-')
-        folder = os.getenv('VMWARE_FOLDER', 'fcd/').strip()
-        if folder and not folder.endswith('/'):
-            folder = f"{folder}/"
-
         offset = 0
         if request.starting_token:
             try:
@@ -58,13 +54,6 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         datastores = [manager.datastore] if manager.datastore else manager._list_datastores()
         if not datastores:
             context.abort(grpc.StatusCode.FAILED_PRECONDITION, "No datastores configured or found")
-
-        def _in_configured_folder(backing_path: str) -> bool:
-            if not backing_path:
-                return False
-            # backing paths look like "[datastore] folder/name.vmdk"
-            relative = backing_path.split("]", 1)[-1].strip() if "]" in backing_path else backing_path
-            return relative.startswith(folder)
 
         entries = []
         for datastore in datastores:
@@ -83,9 +72,6 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
                     continue
 
                 backing_path = getattr(getattr(obj.config, "backing", None), "filePath", "")
-                if not _in_configured_folder(backing_path):
-                    logger.debug("volume.list skip volume=%s reason=outside_VMWARE_FOLDER path=%s folder=%s", getattr(obj.config, "name", identifier), backing_path, folder)
-                    continue
 
                 try:
                     capacity_mb = int(getattr(obj.config, "capacityInMB", 0) or 0)

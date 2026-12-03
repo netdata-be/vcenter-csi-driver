@@ -27,7 +27,6 @@
           VMWARE_DATASTORE="VOL-001"
           VMWARE_DATACENTER="dc1"
           VMWARE_HOST="127.0.0.1"
-          VMWARE_FOLDER="fcd"
           VMWARE_HOSTNAME=node.unique.name
           VMWARE_USERNAME="alice"
           VMWARE_PASSWORD="password"

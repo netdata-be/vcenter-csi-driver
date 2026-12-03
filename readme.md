@@ -46,7 +46,7 @@ This plugin is based on the minimal set with partially implemented create/delete
 | Controller   | CreateVolume / DeleteVolume                                                               | Implemented      | Provisions and formats vSphere FCDs through `DiskManager`.                                                    |
 | Controller   | ControllerPublishVolume / ControllerUnpublishVolume                                       | Partial          | RPCs exist but are no-ops; workflow relies on Node publish/unpublish instead.                                 |
 | Controller   | ValidateVolumeCapabilities                                                                | Implemented      | Mount volumes only; accepts single-node writer modes.                                                         |
-| Controller   | ListVolumes                                                                               | Implemented      | Returns FCDs under `VMWARE_FOLDER`; no published node info reported.                                          |
+| Controller   | ListVolumes                                                                               | Implemented      | Returns all FCDs on `VMWARE_DATASTORE` (all datastores when unset); no published node info reported.         |
 | Controller   | ControllerExpandVolume                                                                    | Implemented      | Online expansion supported; reports `node_expansion_required=true`.                                           |
 | Controller   | Snapshots, clones, capacity reporting, GET_VOLUME, published node tracking, volume condition | Not implemented | No snapshot/clone APIs or capacity/condition reporting.                                                       |
 | Node         | NodePublishVolume / NodeUnpublishVolume                                                   | Implemented      | Attaches FCDs to the VM and mounts/unmounts at the target path.                                               |
@@ -165,7 +165,6 @@ VMWARE_PASSWORD="password"
 
 #Host with the vmware ip, usually it's where you login to vcenter
 VMWARE_HOST="192.168.11.1"
-VMWARE_FOLDER="fcd/"
 VMWARE_DATASTORE="mystore"
 ```
 

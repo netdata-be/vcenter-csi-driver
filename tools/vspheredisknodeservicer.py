@@ -101,11 +101,16 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
                 f"Use fs_type=gfs2."
             )
 
+        try:
+            disk_mode = tools.disks.disk_mode(volume_ctx.get("disk_mode"))
+        except ValueError as exc:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, tools.errors.describe(exc))
+
         fs_type = fs_input or resolved_fs
         mount_flags = list(request.volume_capability.mount.mount_flags)
         obj = tools.diskmanager.DiskManager(datastore_name=datastore_name)
         try:
-            obj.mountDisk( request.volume_id, request.target_path, fs_type=fs_type, mount_flags=mount_flags, multi_writer=multi_writer, grpc_context=context )
+            obj.mountDisk( request.volume_id, request.target_path, fs_type=fs_type, mount_flags=mount_flags, multi_writer=multi_writer, grpc_context=context, disk_mode=disk_mode )
         except FileNotFoundError as exc:
             context.abort(grpc.StatusCode.NOT_FOUND, tools.errors.describe(exc))
         except ValueError as exc:

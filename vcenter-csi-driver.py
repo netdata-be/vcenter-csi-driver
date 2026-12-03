@@ -199,6 +199,14 @@ def _provisioning_for_log():
         return f"invalid({os.getenv('PROVISIONING_TYPE')})"
 
 
+def _disk_mode_for_log():
+    """Default disk mode for the startup line; an invalid VOLUME_DISK_MODE is shown as such."""
+    try:
+        return tools.disks.disk_mode()
+    except ValueError:
+        return f"invalid({os.getenv('VOLUME_DISK_MODE')})"
+
+
 def _enabled(name, default="1"):
     """True unless the variable is set to 0/false/no/off or empty."""
     return os.getenv(name, default).strip().lower() not in ("", "0", "false", "no", "off")
@@ -253,10 +261,10 @@ def main():
     monolith.add_insecure_port( endpoint )
     monolith.start()
     logger.info("server.started version=%s endpoint=%s services=%s metrics_port=%s "
-                "cluster=%s datacenter=%s datastore=%s provisioning=%s",
+                "cluster=%s datacenter=%s datastore=%s provisioning=%s disk_mode=%s",
                 VERSION, endpoint, ",".join(services), metrics_port,
                 os.getenv("VMWARE_CLUSTER", "-"), os.getenv("VMWARE_DATACENTER", "-"),
-                os.getenv("VMWARE_DATASTORE", "-"), _provisioning_for_log())
+                os.getenv("VMWARE_DATASTORE", "-"), _provisioning_for_log(), _disk_mode_for_log())
     if os.getenv("VMWARE_FOLDER"):
         logger.warning("config.ignored VMWARE_FOLDER=%s (vSphere always creates volumes in fcd/ and ListVolumes "
                        "returns every volume on the datastore; remove it from the job)", os.getenv("VMWARE_FOLDER"))

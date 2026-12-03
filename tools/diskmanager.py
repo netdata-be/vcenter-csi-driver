@@ -396,12 +396,12 @@ class DiskManager():
         return final_bytes
 
     @tools.metrics.track_disk_operation('mount')
-    def mountDisk(self, name, target, fs_type=None, mount_flags=None, multi_writer=False, grpc_context=None):
+    def mountDisk(self, name, target, fs_type=None, mount_flags=None, multi_writer=False, grpc_context=None, disk_mode=None):
         vm = get_obj( self.content, [vim.VirtualMachine], self.hostname)
         datastore, disk = self._ensure_datastore_for_volume(name)
         if disk is None:
             raise FileNotFoundError(f"Volume '{name}' not found on any datastore")
-        unit_number = add_fcd_to_vm( vm, disk, datastore, multi_writer=multi_writer, content=self.content, grpc_context=grpc_context )
+        unit_number = add_fcd_to_vm( vm, disk, datastore, multi_writer=multi_writer, content=self.content, grpc_context=grpc_context, mode=disk_mode )
         if unit_number is None:
             logger.warning("volume.publish cancelled volume=%s vm=%s reason=Nomad_cancelled_the_request", name, self.hostname)
             return

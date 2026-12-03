@@ -187,6 +187,29 @@ parameters {
 
 An unknown value is refused with `INVALID_ARGUMENT` before anything is created.
 
+## Disk mode and VM backups
+
+Volumes are attached to the VM as `independent_persistent` disks by default. Independent disks are not part of VM snapshots, so:
+
+- snapshot-based VM backups (Commvault, Veeam, ...) skip the volumes; back up their data in another way if it must be kept;
+- reverting a VM snapshot leaves the volumes as they are;
+- the backup software never snapshots, hot-adds or locks a volume, so it cannot keep a volume from moving to another node.
+
+`VOLUME_DISK_MODE` sets the mode for the whole plugin. Set `disk_mode` in the volume's parameters to choose it for one volume; it is stored in the volume context when the volume is created:
+
+```
+parameters {
+  disk_mode = "persistent"   # include this volume in VM snapshots and backups
+}
+```
+
+| Value | In VM snapshots and backups |
+|---|---|
+| `independent_persistent` (default, alias `independent`) | no |
+| `persistent` | yes |
+
+Multi-writer volumes are always `independent_persistent`. The mode is set when the disk is attached: a volume that is already attached keeps its mode until it is attached again (the allocation moves or restarts), and `volume.attach disk_mode_differs` is logged when they differ.
+
 
 # Pre-requisites
 

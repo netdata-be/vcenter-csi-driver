@@ -50,6 +50,30 @@ def provisioning_type(value=None):
     return _PROVISIONING_TYPES[key]
 
 
+DEFAULT_DISK_MODE = "independent_persistent"
+
+# How a volume is attached to the VM. independent_persistent keeps it out of VM snapshots, so
+# snapshot-based VM backups (Commvault, Veeam, ...) skip it and VM snapshot reverts leave it alone.
+# Non-persistent modes would throw away writes and are not offered.
+_DISK_MODES = {
+    "persistent": "persistent",
+    "independent": "independent_persistent",
+    "independentpersistent": "independent_persistent",
+}
+
+
+def disk_mode(value=None):
+    """The vSphere disk mode for `value`, else VOLUME_DISK_MODE, else independent_persistent.
+
+    Raises ValueError for an unknown value.
+    """
+    raw = (value or os.getenv("VOLUME_DISK_MODE") or DEFAULT_DISK_MODE).strip()
+    key = raw.lower().replace("_", "").replace("-", "").replace(" ", "")
+    if key not in _DISK_MODES:
+        raise ValueError(f"Unknown disk_mode '{raw}': use independent_persistent (or independent) or persistent")
+    return _DISK_MODES[key]
+
+
 class FileLockedException(Exception):
     """VMDK is locked by a stale VMX process (typically after a power failure)."""
 
@@ -746,10 +770,13 @@ def detach_unused_volumes(vm):
     return detached, in_use, skipped
 
 
-def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_context=None):
+def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_context=None, mode=None):
     """
-    Add already existing first class disk to vm
+    Add already existing first class disk to vm.
+
+    `mode` is the disk mode (see disk_mode()); multi-writer disks are always independent_persistent.
     """
+    mode = "independent_persistent" if multi_writer else disk_mode(mode)
     found = None
     used_units = set()
     ds_name = getattr(datastore, 'name', datastore)
@@ -774,19 +801,26 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_c
         unit_number = free_units[0]
 
     if found != None :
-        logger.info("volume.attach already_attached vm=%s unit=%s backing=%s", vm.name, unit_number, vdisk.config.backing.filePath)
+        current_mode = getattr(found.backing, "diskMode", None)
+        logger.info("volume.attach already_attached vm=%s unit=%s backing=%s disk_mode=%s", vm.name, unit_number,
+                    vdisk.config.backing.filePath, current_mode)
+        if current_mode and current_mode != mode:
+            logger.info("volume.attach disk_mode_differs vm=%s backing=%s current=%s wanted=%s "
+                        "(applied the next time the volume is attached)", vm.name, vdisk.config.backing.filePath,
+                        current_mode, mode)
     else:
         # A multi-writer disk is meant to be attached to several VMs at once.
         if content is not None and not multi_writer:
             release_from_other_vms(content, vdisk, vm)
-        logger.info("volume.attach vm=%s unit=%s backing=%s multi_writer=%s", vm.name, unit_number, vdisk.config.backing.filePath, multi_writer)
+        logger.info("volume.attach vm=%s unit=%s backing=%s multi_writer=%s disk_mode=%s", vm.name, unit_number,
+                    vdisk.config.backing.filePath, multi_writer, mode)
         # Setting backings
         spec = vim.vm.ConfigSpec()
         disk_spec = vim.vm.device.VirtualDeviceSpec()
         disk_spec.operation = vim.vm.device.VirtualDeviceSpec.Operation.add
         disk_spec.device = vim.vm.device.VirtualDisk()
         disk_spec.device.backing = vim.vm.device.VirtualDisk.FlatVer2BackingInfo()
-        disk_spec.device.backing.diskMode = 'persistent'
+        disk_spec.device.backing.diskMode = mode
         disk_spec.device.backing.fileName = vdisk.config.backing.filePath
         disk_spec.device.backing.thinProvisioned = True
         if multi_writer:
@@ -794,7 +828,6 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_c
             sharing = getattr(getattr(vim.vm.device, "VirtualDiskOption", None), "Sharing", None)
             sharing_value = getattr(sharing, "sharingMultiWriter", None) if sharing else None
             disk_spec.device.backing.sharing = sharing_value or "sharingMultiWriter"
-            disk_spec.device.backing.diskMode = "independent_persistent"
             disk_spec.device.backing.thinProvisioned = False
         disk_spec.device.unitNumber = unit_number
         disk_spec.device.controllerKey = controller.key

@@ -148,6 +148,9 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         datastore_name = params.get("vmware_datastore") or params.get("datastore")
         try:
             provisioning_type = tools.disks.provisioning_type(params.get("provisioning_type"))
+            # Only an explicit disk_mode is stored with the volume; otherwise VOLUME_DISK_MODE
+            # on the node decides at attach time, so changing it later applies to old volumes too.
+            disk_mode = tools.disks.disk_mode(params["disk_mode"]) if params.get("disk_mode") else None
         except ValueError as exc:
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
 
@@ -187,6 +190,8 @@ class VSphereDiskControllerServicer(csi_pb2_grpc.ControllerServicer):
         volume_context = {}
         if obj.datastore_name:
             volume_context["vmware_datastore"] = obj.datastore_name
+        if disk_mode:
+            volume_context["disk_mode"] = disk_mode
         x = csi_pb2.Volume(capacity_bytes=size, volume_id=request.name, volume_context=volume_context)
         r = csi_pb2.CreateVolumeResponse(volume=x)
         

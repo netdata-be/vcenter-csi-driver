@@ -24,7 +24,7 @@ import csi_pb2_grpc
 from tools.version import VERSION
 
 tools.logutil.setup_logging()
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("driver")
 
 
 class MetricsHandler(BaseHTTPRequestHandler):
@@ -101,7 +101,6 @@ def start_metrics_server(port=8000, identity_servicer=None):
     server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    logger.info("metrics.server.started port=%s", port)
     return server
 
 
@@ -163,23 +162,18 @@ def start_status_logger(interval, idle_interval):
     threading.Thread(target=loop, daemon=True, name="status-logger").start()
 
 
+def _enabled(name, default="1"):
+    """True unless the variable is set to 0/false/no/off or empty."""
+    return os.getenv(name, default).strip().lower() not in ("", "0", "false", "no", "off")
+
+
 def main():
     started_at = time.time()
     stop_reason = {"why": "the gRPC server stopped by itself"}
 
     endpoint = os.environ.get('CSI_ENDPOINT','unix:csi.sock' )
-    node_enabled = os.getenv("CSI_NODE", "1")
-    controller_enabled = os.getenv("CSI_CONTROLLER", "1")
     metrics_port = int(os.getenv("METRICS_PORT", "8000"))
-
-    logger.info(
-        "server.config vmware_cluster=%s default_datastore=%s datacenter=%s disk_provisioning_type=%s",
-        os.getenv("VMWARE_CLUSTER", "<unset>"),
-        os.getenv("VMWARE_DATASTORE", "<unset>"),
-        os.getenv("VMWARE_DATACENTER", "<unset>"),
-        os.getenv("PROVISIONING_TYPE", "eagerZeroedThick"),
-    )
-    logger.info("server.start endpoint=%s node_enabled=%s controller_enabled=%s version=%s metrics_port=%s", endpoint, node_enabled, controller_enabled, VERSION, metrics_port)
+    services = ["identity"]
 
     # Node/Controller RPCs are serialized with tools.concurrency.serialized; the extra
     # workers only let Identity RPCs (Probe) answer while a disk operation is running.
@@ -210,16 +204,22 @@ def main():
     start_metrics_server(port=metrics_port, identity_servicer=identity_servicer)
 
     # Add node service - needed to publishing and unpublishing volumes ( 2 minimum requirements for this setup )
-    if os.getenv( "CSI_NODE", "1" ):
+    if _enabled("CSI_NODE"):
         csi_pb2_grpc.add_NodeServicer_to_server( tools.vspheredisknodeservicer.VSphereDiskNodeServicer(), monolith )
+        services.append("node")
 
     # All Controller, this implements volume creation/deletion and other cluster level tasks
-    if os.getenv( "CSI_CONTROLLER", "1" ):
+    if _enabled("CSI_CONTROLLER"):
         csi_pb2_grpc.add_ControllerServicer_to_server( tools.vspherediskcontrollerservicer.VSphereDiskControllerServicer(), monolith )
+        services.append("controller")
 
     monolith.add_insecure_port( endpoint )
     monolith.start()
-    logger.info("server.started endpoint=%s", endpoint)
+    logger.info("server.started version=%s endpoint=%s services=%s metrics_port=%s "
+                "cluster=%s datacenter=%s datastore=%s provisioning=%s",
+                VERSION, endpoint, ",".join(services), metrics_port,
+                os.getenv("VMWARE_CLUSTER", "-"), os.getenv("VMWARE_DATACENTER", "-"),
+                os.getenv("VMWARE_DATASTORE", "-"), os.getenv("PROVISIONING_TYPE", "eagerZeroedThick"))
     start_status_logger(float(os.getenv("STATUS_LOG_INTERVAL", "900")),
                         float(os.getenv("STATUS_LOG_IDLE_INTERVAL", "3600")))
 

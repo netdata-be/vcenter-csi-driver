@@ -68,6 +68,8 @@ CSI_CONTROLLER=1
 CSI_ENDPOINT="unix:/csi/csi.sock"
 ```
 
+`CSI_NODE` and `CSI_CONTROLLER` default to `1`. Set one to `0`, `false`, `no` or `off` to run only the other service, for example a separate controller job and a node system job. The `server.started` line shows which services run (`services=`).
+
 This variable is needed to run commands such as mount, mkfs and others.
 
 ```
@@ -132,7 +134,7 @@ Why the driver stopped is in the log: `server.stopping` / `server.stopped reason
 SHUTDOWN_GRACE_PERIOD=4
 ```
 
-Set `LOG_FORMAT=json` to log one JSON object per line (`time`, `level`, `logger`, `event`, `message`) instead of plain text. Default: `text`.
+By default every line is `time level event key=value ...`, for example `2026-12-03 08:41:58 INFO    server.started version=... endpoint=...`. The event prefix says which part of the driver logged the line. Set `LOG_FORMAT=json` to log one JSON object per line instead (`time`, `level`, `logger`, `event`, `message`). Default: `text`.
 
 ```
 LOG_FORMAT=json

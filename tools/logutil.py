@@ -23,7 +23,7 @@ class JsonFormatter(logging.Formatter):
         entry = {
             "time": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
             "level": record.levelname,
-            "logger": record.name,
+            "logger": record.name.removeprefix("tools."),
             "event": message.split(" ", 1)[0],
             "message": message,
         }
@@ -42,7 +42,9 @@ def setup_logging():
     if os.getenv("LOG_FORMAT", "text").lower() == "json":
         handler.setFormatter(JsonFormatter())
     else:
-        handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(name)s - %(message)s"))
+        # The event prefix (server., vcenter., volume., ...) already says where a line comes
+        # from, so the logger name is left out; it is still in the JSON format.
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S"))
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(os.getenv("LOG_LEVEL", "INFO").upper())

@@ -144,7 +144,7 @@ Every log line starts with an event name followed by `key=value` fields:
 
 | Prefix | What |
 |---|---|
-| `volume.*` | Volume work: `create`, `delete`, `expand`, `publish`, `unpublish`, `grow` and the steps `attach`, `format`, `mount`, `unmount`, `detach`, `unlock` |
+| `volume.*` | Volume work: `create`, `delete`, `expand`, `publish`, `unpublish`, `grow` and the steps `attach`, `format`, `mount`, `unmount`, `detach`, `unlock`, `release` (removing the disk from a powered-off VM), `cleanup` (detaching unused volumes at start) |
 | `rpc.done` | One line per volume RPC with `result=` (gRPC code), `duration=` and on failure `error=`. Failures caused by Nomad's request (`INVALID_ARGUMENT`, `NOT_FOUND`, ...) are WARNING, other failures ERROR |
 | `vcenter.*` | vCenter login and session state |
 | `datastore.*` | Datastore and datacenter lookups |
@@ -384,6 +384,35 @@ This can happen if the plugin is not called to disconnect a disk after it was us
 
 
 This happens when we try to connect the same disk to two virtual machines. Maybe the disk is still in use on a previous machine 
+
+## A node VM goes down
+
+When a node VM goes down, its volumes stay in that VM's configuration. The driver deals with this in two places.
+
+**When a volume is published on another node.** Before it attaches a (single-writer) volume, the driver looks for other VMs that still have the disk in their configuration:
+
+| Old VM | What the driver does |
+|---|---|
+| Powered off, host connected | Removes the disk from the old VM (`volume.release`), then attaches it here. Without this, the old VM could not power on any more, because its disk is locked by the new one. |
+| Powered on or suspended | Refuses (`FAILED_PRECONDITION`): the old VM may still write to the disk. Stop the allocation on the old node or power that VM off. |
+| Host disconnected or not responding | Refuses: the driver cannot tell whether the VM still runs. Bring the host back and power the VM off, or remove the disk from the VM in vCenter (Edit Settings, remove the hard disk, **without** deleting it from the datastore). `ATTACH_WHEN_OWNER_UNREACHABLE=1` attaches anyway; the old VM then cannot power on until the disk is removed from it. |
+
+Multi-writer volumes (`MULTI_NODE_MULTI_WRITER`) are meant to be attached to several VMs and are not checked.
+
+The driver finds the old VM by the disk's file path in the VM configurations (one inventory query), not with the FCD association API. Disks attached by path, as this driver does, are not registered as FCD attachments, so that API does not always see them.
+
+**When the driver starts on a node** (`volume.cleanup`). Volumes that are attached to this VM but not in use on it are detached, e.g. after the VM was down. A disk is only detached when all of these hold:
+- it is an FCD (an FCD attachment, or a disk file in the datastore's `fcd/` folder);
+- its Linux device is found unambiguously from the SCSI unit number;
+- that device has the same size as the disk in vCenter;
+- that device (or a partition on it) is not mounted, not used as swap, and not held by LVM or device-mapper.
+
+Otherwise the disk is left alone and the reason is logged. Set `DETACH_UNUSED_VOLUMES_ON_START=0` to turn this off.
+
+```
+DETACH_UNUSED_VOLUMES_ON_START=1
+ATTACH_WHEN_OWNER_UNREACHABLE=0
+```
 
 
 # Troubleshooting

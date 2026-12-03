@@ -9,7 +9,7 @@ import math
 import threading
 import time
 
-from tools.disks import create_disk, remove_disk,remove_fcd_from_vm,prepare_disk,get_obj,find_disk,add_fcd_to_vm,getDeviceName,mount_fcd,umount_fcd,attached_unit,mount_targets_of
+from tools.disks import create_disk, remove_disk,remove_fcd_from_vm,prepare_disk,get_obj,find_disk,add_fcd_to_vm,getDeviceName,mount_fcd,umount_fcd,attached_unit,mount_targets_of,detach_unused_volumes
 import tools.metrics
 from tools.errors import VCenterConnectionError
 
@@ -424,6 +424,14 @@ class DiskManager():
                             name, device, ",".join(still_mounted))
                 return
         remove_fcd_from_vm( vm, disk, datastore )
+
+
+def detach_unused_volumes_of_this_vm():
+    """Detach volumes attached to this node's VM that nothing on this node uses (see tools.disks)."""
+    _, content = get_session()
+    hostname = os.getenv('VMWARE_HOSTNAME', socket.gethostname())
+    vm = get_obj(content, [vim.VirtualMachine], hostname)
+    return detach_unused_volumes(vm)
 
 
 def available_datastores_str_safe():

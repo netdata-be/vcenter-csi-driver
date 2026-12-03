@@ -112,6 +112,8 @@ class VSphereDiskNodeServicer(csi_pb2_grpc.NodeServicer):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
         except tools.disks.FileLockedException as exc:
             context.abort(grpc.StatusCode.ABORTED, f"Failed to publish volume: {exc}")
+        except tools.disks.VolumeInUseError as exc:
+            context.abort(grpc.StatusCode.FAILED_PRECONDITION, f"Failed to publish volume: {exc}")
         except vim.fault.InvalidState as exc:
             for fault_msg in getattr(exc, 'faultMessage', []):
                 if fault_msg.key == 'vim.hostd.vmsvc.cbt.fcdCbtMismatch':

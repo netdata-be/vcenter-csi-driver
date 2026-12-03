@@ -4,6 +4,7 @@ import tools.vspheredisknodeservicer
 import tools.vspherediskcontrollerservicer
 import tools.vspherediskidentityservicer
 import tools.diskmanager
+import tools.concurrency
 import tools.metrics
 
 import logging
@@ -162,6 +163,32 @@ def start_status_logger(interval, idle_interval):
     threading.Thread(target=loop, daemon=True, name="status-logger").start()
 
 
+def start_unused_volume_cleanup(attempts=10, retry_delay=30):
+    """Once after start: detach volumes left attached to this VM, e.g. after the VM was down.
+
+    Runs in the background under the same lock as the volume RPCs, and retries while
+    vCenter is not reachable yet.
+    """
+    @tools.concurrency.serialized
+    def cleanup():
+        return tools.diskmanager.detach_unused_volumes_of_this_vm()
+
+    def run():
+        for attempt in range(1, attempts + 1):
+            try:
+                detached, in_use, skipped = cleanup()
+            except Exception as exc:
+                logger.warning("volume.cleanup failed attempt=%d/%d error=%s%s", attempt, attempts, exc,
+                               f" retry_in={retry_delay}s" if attempt < attempts else " (giving up)")
+                if attempt < attempts:
+                    time.sleep(retry_delay)
+                continue
+            logger.info("volume.cleanup done detached=%d in_use=%d skipped=%d", detached, in_use, skipped)
+            return
+
+    threading.Thread(target=run, daemon=True, name="volume-cleanup").start()
+
+
 def _enabled(name, default="1"):
     """True unless the variable is set to 0/false/no/off or empty."""
     return os.getenv(name, default).strip().lower() not in ("", "0", "false", "no", "off")
@@ -220,6 +247,8 @@ def main():
                 VERSION, endpoint, ",".join(services), metrics_port,
                 os.getenv("VMWARE_CLUSTER", "-"), os.getenv("VMWARE_DATACENTER", "-"),
                 os.getenv("VMWARE_DATASTORE", "-"), os.getenv("PROVISIONING_TYPE", "eagerZeroedThick"))
+    if "node" in services and _enabled("DETACH_UNUSED_VOLUMES_ON_START"):
+        start_unused_volume_cleanup()
     start_status_logger(float(os.getenv("STATUS_LOG_INTERVAL", "900")),
                         float(os.getenv("STATUS_LOG_IDLE_INTERVAL", "3600")))
 

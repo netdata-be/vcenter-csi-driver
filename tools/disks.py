@@ -23,6 +23,14 @@ logger = logging.getLogger(__name__)
 
 class FileLockedException(Exception):
     """VMDK is locked by a stale VMX process (typically after a power failure)."""
+
+
+class VolumeInUseError(Exception):
+    """The volume is attached to another VM that may still use it."""
+
+
+def _env_enabled(name, default):
+    return os.getenv(name, default).strip().lower() not in ("", "0", "false", "no", "off")
     pass
 
 
@@ -538,6 +546,177 @@ def _force_unlock_disk(content, backing_file_path, exclude_vm=None):
     return False, None
 
 
+def _remove_disk_device(vm, device):
+    """Remove a disk device from a VM's configuration. The disk file itself is kept."""
+    change = vim.vm.device.VirtualDeviceSpec()
+    change.operation = vim.vm.device.VirtualDeviceSpec.Operation.remove
+    change.device = device
+    with tools.metrics.track_vcenter_task('disk_detach'):
+        WaitForTask(vm.ReconfigVM_Task(spec=vim.vm.ConfigSpec(deviceChange=[change])))
+
+
+def find_disk_owners(content, backing_path, exclude_vm=None):
+    """VMs (other than exclude_vm) that have backing_path in their configuration.
+
+    Returns a list of dicts: vm, name, power_state, connection_state, device.
+    Looks at the VM configurations instead of the FCD association API: disks this driver
+    attaches by file path are not registered as FCD attachments (no vDiskId), so that API
+    may not see them. One PropertyCollector call covers all VMs.
+    """
+    container = content.viewManager.CreateContainerView(content.rootFolder, [vim.VirtualMachine], True)
+    try:
+        pc = vmodl.query.PropertyCollector
+        traversal = pc.TraversalSpec(name="view", path="view", skip=False, type=vim.view.ContainerView)
+        spec = pc.FilterSpec(
+            objectSet=[pc.ObjectSpec(obj=container, skip=True, selectSet=[traversal])],
+            propSet=[pc.PropertySpec(type=vim.VirtualMachine, all=False, pathSet=[
+                "name", "runtime.powerState", "runtime.connectionState", "config.hardware.device"])],
+        )
+        owners = []
+        for obj_content in content.propertyCollector.RetrieveContents([spec]):
+            if exclude_vm is not None and obj_content.obj._moId == exclude_vm._moId:
+                continue
+            props = {p.name: p.val for p in obj_content.propSet or []}
+            for dev in props.get("config.hardware.device") or []:
+                if isinstance(dev, vim.vm.device.VirtualDisk) and getattr(dev.backing, "fileName", None) == backing_path:
+                    owners.append({
+                        "vm": obj_content.obj,
+                        "name": props.get("name", obj_content.obj._moId),
+                        "power_state": str(props.get("runtime.powerState", "unknown")),
+                        "connection_state": str(props.get("runtime.connectionState", "unknown")),
+                        "device": dev,
+                    })
+        return owners
+    finally:
+        container.Destroy()
+
+
+def release_from_other_vms(content, vdisk, vm):
+    """Make sure no other VM still has this (single-writer) disk in its configuration.
+
+    A VM that went down keeps the disk in its configuration. Attaching it elsewhere works
+    (a powered-off VM holds no lock), but the old VM then cannot power on any more because
+    its disk is locked by the new one. So:
+    - powered off, host connected: remove the disk from that VM, then attach here;
+    - powered on or suspended: refuse, the VM may still write to the disk;
+    - host not connected: refuse, the driver cannot tell whether the VM still runs
+      (ATTACH_WHEN_OWNER_UNREACHABLE=1 attaches anyway).
+    """
+    path = vdisk.config.backing.filePath
+    volume = getattr(vdisk.config, "name", path)
+    for owner in find_disk_owners(content, path, exclude_vm=vm):
+        name, power, conn = owner["name"], owner["power_state"], owner["connection_state"]
+        if conn != "connected":
+            if _env_enabled("ATTACH_WHEN_OWNER_UNREACHABLE", "0"):
+                logger.warning("volume.release skip volume=%s owner_vm=%s connection=%s reason=ATTACH_WHEN_OWNER_UNREACHABLE=1 "
+                               "(attaching anyway; '%s' cannot power on until the disk is removed from it)",
+                               volume, name, conn, name)
+                continue
+            raise VolumeInUseError(
+                f"Volume '{volume}' is still attached to VM '{name}', whose host is {conn}. "
+                f"The driver cannot tell whether that VM still writes to the disk, so it does not attach it here. "
+                f"Bring the host back and power the VM off, or remove the disk from VM '{name}' in vCenter "
+                f"(Edit Settings, remove the hard disk without deleting it from the datastore). "
+                f"Set ATTACH_WHEN_OWNER_UNREACHABLE=1 to attach anyway."
+            )
+        if power != "poweredOff":
+            raise VolumeInUseError(
+                f"Volume '{volume}' is attached to VM '{name}', which is {power}. "
+                f"A disk without multi-writer cannot be used by two VMs: stop the allocation that uses it on "
+                f"'{name}' first, or power that VM off."
+            )
+        logger.warning("volume.release volume=%s owner_vm=%s unit=%s reason=owner_vm_powered_off "
+                       "(removing the disk from it so it can be attached here and the VM can power on again)",
+                       volume, name, owner["device"].unitNumber)
+        _remove_disk_device(owner["vm"], owner["device"])
+        logger.info("volume.release done volume=%s owner_vm=%s", volume, name)
+
+
+def _is_fcd_disk(dev):
+    """A disk attached as FCD, or a disk file in the datastore's fcd/ folder (attached by path)."""
+    if not isinstance(dev, vim.vm.device.VirtualDisk):
+        return False
+    if getattr(dev, "vDiskId", None) is not None:
+        return True
+    return re.match(r"^\[[^\]]+\] fcd/", getattr(dev.backing, "fileName", "") or "") is not None
+
+
+def _device_for_unit_strict(unit):
+    """Block device name for a SCSI unit, only when exactly one device matches; else None."""
+    matches = glob.glob(f"/sys/class/scsi_device/*:*:{unit}:*/device/block/*")
+    return os.path.basename(matches[0]) if len(matches) == 1 else None
+
+
+def _block_device_in_use(name):
+    """Why /dev/<name> is in use (mounted, swap, holder such as LVM), or None."""
+    pattern = re.compile(rf"^{re.escape(name)}p?\d*$")
+    for dev, target, _ in read_mounts():
+        if dev.startswith("/dev/") and pattern.match(os.path.basename(os.path.realpath(dev))):
+            return f"mounted_at {target}"
+    try:
+        with open("/proc/swaps") as fh:
+            for line in fh.readlines()[1:]:
+                if pattern.match(os.path.basename(os.path.realpath(line.split()[0]))):
+                    return "swap"
+    except OSError:
+        pass
+    for holders in glob.glob(f"/sys/block/{name}/holders/*") + glob.glob(f"/sys/block/{name}/{name}*/holders/*"):
+        return f"held_by {os.path.basename(holders)}"
+    return None
+
+
+def _block_device_size(name):
+    try:
+        with open(f"/sys/block/{name}/size") as fh:
+            return int(fh.read().strip()) * 512
+    except (OSError, ValueError):
+        return None
+
+
+def _disk_size_bytes(dev):
+    """Size of a VM disk device as vCenter reports it, or None when unknown."""
+    return getattr(dev, "capacityInBytes", None) or (getattr(dev, "capacityInKB", 0) or 0) * 1024 or None
+
+
+def detach_unused_volumes(vm):
+    """Detach FCD volumes that are attached to this VM but not in use on this node.
+
+    After this VM was down, its volumes are still attached but nothing is mounted. Left
+    attached, they cannot be used by other nodes (or they block this VM from powering on
+    next time). A disk is only detached when its Linux device is found unambiguously, has
+    the same size as the disk in vCenter, and is not mounted, used as swap or held by
+    another device (LVM, dm). Returns (detached, in_use, skipped).
+    """
+    detached = in_use = skipped = 0
+    for dev in vm.config.hardware.device:
+        if not _is_fcd_disk(dev):
+            continue
+        path = dev.backing.fileName
+        unit = dev.unitNumber
+        name = _device_for_unit_strict(unit)
+        if name is None:
+            logger.warning("volume.cleanup skip vm=%s unit=%s backing=%s reason=device_not_found_unambiguously", vm.name, unit, path)
+            skipped += 1
+            continue
+        size = _block_device_size(name)
+        expected = _disk_size_bytes(dev)
+        if not expected or size != expected:
+            logger.warning("volume.cleanup skip vm=%s unit=%s device=/dev/%s backing=%s reason=size_mismatch device_size=%s disk_size=%s",
+                           vm.name, unit, name, path, size, expected)
+            skipped += 1
+            continue
+        reason = _block_device_in_use(name)
+        if reason:
+            logger.debug("volume.cleanup keep vm=%s unit=%s device=/dev/%s reason=%s", vm.name, unit, name, reason)
+            in_use += 1
+            continue
+        logger.info("volume.cleanup detach vm=%s unit=%s device=/dev/%s backing=%s reason=attached_but_not_in_use",
+                    vm.name, unit, name, path)
+        _remove_disk_device(vm, dev)
+        detached += 1
+    return detached, in_use, skipped
+
+
 def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_context=None):
     """
     Add already existing first class disk to vm
@@ -568,6 +747,9 @@ def add_fcd_to_vm(vm, vdisk, datastore, multi_writer=False, content=None, grpc_c
     if found != None :
         logger.info("volume.attach already_attached vm=%s unit=%s backing=%s", vm.name, unit_number, vdisk.config.backing.filePath)
     else:
+        # A multi-writer disk is meant to be attached to several VMs at once.
+        if content is not None and not multi_writer:
+            release_from_other_vms(content, vdisk, vm)
         logger.info("volume.attach vm=%s unit=%s backing=%s multi_writer=%s", vm.name, unit_number, vdisk.config.backing.filePath, multi_writer)
         # Setting backings
         spec = vim.vm.ConfigSpec()
